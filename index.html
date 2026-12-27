@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Battle for Stalingrad (SPI, 1980) — Playable Web Edition</title>
   <meta name="description" content="Playable web edition of John Hill's classic 1980 SPI hex-and-counter wargame Battle for Stalingrad, featuring the official map, CRT, TEC, Reaction Chits, and AI." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='4' fill='%23d85a2a'/><path d='M16 5l3 7h7l-5.5 4.5 2 7-6.5-4.5-6.5 4.5 2-7L6 12h7z' fill='%23fde68a'/></svg>" />
@@ -213,10 +215,29 @@ table.ref-table tr:nth-child(even) td { background: rgba(255,255,255,0.03); }
 .chit-toast.react { border-color: var(--danger); background: rgba(69, 10, 10, 0.96); }
 @keyframes popIn { from { transform: translateY(-8px) scale(0.96); opacity: 0; } to { transform: none; opacity: 1; } }
 
-@media (max-width: 820px) {
-  .main-area { flex-direction: column; }
-  .sidebar { width: 100%; height: 44%; border-left: none; border-top: 1px solid var(--border); }
+/* iOS & Touch Ergonomics */
+html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+.map-wrap, #mapCanvas { touch-action: none; -webkit-user-select: none; user-select: none; }
+.sidebar, .unit-list, .log-list, .modal-body { -webkit-overflow-scrolling: touch; }
+
+@media (pointer: coarse) {
+  .btn { min-height: 36px; padding: 7px 12px; font-size: 13px; }
+  .btn-sm { min-height: 32px; padding: 5px 9px; font-size: 12px; }
+  .unit-row { padding: 8px 9px; }
+  .map-controls { gap: 6px; }
 }
+
+@media (max-width: 820px) {
+  .topbar { padding: 6px 8px; padding-top: max(6px, env(safe-area-inset-top)); gap: 6px; }
+  .brand-sub { display: none; }
+  .main-area { flex-direction: column; }
+  .sidebar {
+    width: 100%; height: 42%; border-left: none; border-top: 1px solid var(--border);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .hex-bar { font-size: 11px; padding: 5px 8px; }
+}
+
 
 </style>
 </head>
@@ -4740,14 +4761,120 @@ window.BFS_UI = (() => {
     canvas = el('mapCanvas');
     populateReferenceTables();
 
-    // Pointer events for Pan, Zoom, Hover & Click
+    // iOS & Touch controls: 1-finger tap/pan + 2-finger pinch-to-zoom anchored at midpoint
+    let touchState = null; // { mode: 'pan'|'pinch', startX, startY, panX, panY, moved, dist, midX, midY, zoom }
+    let lastTouchTime = 0;
+
+    function getTouchDistAndMid(t0, t1, rect) {
+      const x0 = t0.clientX - rect.left, y0 = t0.clientY - rect.top;
+      const x1 = t1.clientX - rect.left, y1 = t1.clientY - rect.top;
+      return {
+        dist: Math.hypot(x1 - x0, y1 - y0),
+        midX: (x0 + x1) / 2,
+        midY: (y0 + y1) / 2,
+      };
+    }
+
+    canvas.addEventListener('touchstart', e => {
+      e.preventDefault();
+      lastTouchTime = Date.now();
+      const rect = canvas.getBoundingClientRect();
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        touchState = {
+          mode: 'pan',
+          startX: t.clientX, startY: t.clientY,
+          panX: ui.cam.panX, panY: ui.cam.panY,
+          moved: false,
+        };
+      } else if (e.touches.length >= 2) {
+        const pm = getTouchDistAndMid(e.touches[0], e.touches[1], rect);
+        touchState = {
+          mode: 'pinch',
+          dist: Math.max(10, pm.dist),
+          midX: pm.midX, midY: pm.midY,
+          panX: ui.cam.panX, panY: ui.cam.panY,
+          zoom: ui.cam.zoom,
+          moved: true,
+        };
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', e => {
+      e.preventDefault();
+      if (!touchState) return;
+      const rect = canvas.getBoundingClientRect();
+      if (e.touches.length === 1 && touchState.mode === 'pan') {
+        const t = e.touches[0];
+        const dx = t.clientX - touchState.startX;
+        const dy = t.clientY - touchState.startY;
+        if (Math.hypot(dx, dy) > 10) touchState.moved = true;
+        ui.cam.panX = touchState.panX + dx;
+        ui.cam.panY = touchState.panY + dy;
+        draw();
+      } else if (e.touches.length >= 2) {
+        const pm = getTouchDistAndMid(e.touches[0], e.touches[1], rect);
+        if (touchState.mode !== 'pinch') {
+          touchState = {
+            mode: 'pinch',
+            dist: Math.max(10, pm.dist),
+            midX: pm.midX, midY: pm.midY,
+            panX: ui.cam.panX, panY: ui.cam.panY,
+            zoom: ui.cam.zoom,
+            moved: true,
+          };
+          return;
+        }
+        const scale = pm.dist / touchState.dist;
+        const newZ = Math.max(0.35, Math.min(2.6, touchState.zoom * scale));
+        // Anchor map point under initial pinch midpoint to current pinch midpoint
+        const mapX = (touchState.midX - touchState.panX) / touchState.zoom;
+        const mapY = (touchState.midY - touchState.panY) / touchState.zoom;
+        ui.cam.zoom = newZ;
+        ui.cam.panX = pm.midX - mapX * newZ;
+        ui.cam.panY = pm.midY - mapY * newZ;
+        draw();
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', e => {
+      e.preventDefault();
+      lastTouchTime = Date.now();
+      if (!touchState) return;
+      if (e.touches.length === 0) {
+        if (touchState.mode === 'pan' && !touchState.moved && e.changedTouches.length > 0) {
+          const t = e.changedTouches[0];
+          const pt = screenToMap(t.clientX, t.clientY);
+          const hid = E.pixelToHex(pt.x, pt.y);
+          ui.hoveredHex = hid;
+          renderHexBar();
+          handleHexClick(hid);
+        }
+        touchState = null;
+      } else if (e.touches.length === 1) {
+        // Transition smoothly from 2-finger pinch back to 1-finger pan without triggering tap
+        const t = e.touches[0];
+        touchState = {
+          mode: 'pan',
+          startX: t.clientX, startY: t.clientY,
+          panX: ui.cam.panX, panY: ui.cam.panY,
+          moved: true,
+        };
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchcancel', () => { touchState = null; });
+
+    // Mouse events for Desktop Pan, Zoom, Hover & Click
     canvas.addEventListener('mousedown', e => {
+      if (Date.now() - lastTouchTime < 500) return;
       ui.dragging = true;
       ui.didDrag = false;
       ui.dragStart = { x: e.clientX, y: e.clientY, panX: ui.cam.panX, panY: ui.cam.panY };
       canvas.parentElement.classList.add('dragging');
     });
     window.addEventListener('mousemove', e => {
+      if (Date.now() - lastTouchTime < 500) return;
       if (ui.dragging && ui.dragStart) {
         const dx = e.clientX - ui.dragStart.x;
         const dy = e.clientY - ui.dragStart.y;
@@ -4766,6 +4893,7 @@ window.BFS_UI = (() => {
       }
     });
     window.addEventListener('mouseup', e => {
+      if (Date.now() - lastTouchTime < 500) return;
       if (ui.dragging) {
         ui.dragging = false;
         canvas.parentElement.classList.remove('dragging');
