@@ -286,6 +286,22 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
 }
 .tut-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
+/* Three.js 3D Flyover Viewport */
+.map-3d-wrap {
+  position: absolute; inset: 0; display: none; z-index: 2;
+  background: #141712; touch-action: none;
+}
+.map-3d-wrap.active { display: block; }
+.fly-hint {
+  position: absolute; bottom: 48px; right: 10px; z-index: 10;
+  padding: 4px 8px; border-radius: 4px;
+  background: rgba(20, 23, 19, 0.84); border: 1px solid var(--border);
+  font-size: 10.5px; color: var(--muted); pointer-events: none;
+  display: none;
+}
+.fly-hint.show { display: block; }
+
+
 
 
 </style>
@@ -321,6 +337,7 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
     <main class="main-area">
       <div class="map-wrap">
         <canvas id="mapCanvas"></canvas>
+        <div id="map3d" class="map-3d-wrap"></div>
 
         <div class="map-controls">
           <button class="btn btn-sm" onclick="BFS_UI.zoomBy(1.25)" title="Zoom In">+</button>
@@ -329,10 +346,15 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
           <button class="btn btn-sm" onclick="BFS_UI.centerOnHex('1726', 1.0)" title="Center on Mamayev Kurgan">Mamayev</button>
           <button class="btn btn-sm" onclick="BFS_UI.toggleOverlay()" title="Toggle Tactical Overlay">Overlay</button>
           <button id="btnMapStyle" class="btn btn-sm" onclick="BFS_UI.toggleMapStyle()" title="Switch between 1942 Soviet RKKA Map and 1980 SPI Map">Map: 1942 РККА</button>
+          <button id="btn3D" class="btn btn-sm" onclick="BFS_UI.toggle3D()" title="Toggle Three.js 3D Flyover Mode with Standing Billboard Counters">3D Fly</button>
+          <button id="btnTour" class="btn btn-sm" style="display:none;" onclick="BFS_UI.toggle3DTour()" title="Auto-Flyover Tour along the Stalingrad Front">✈ Tour</button>
+          <button id="btnTiltDown" class="btn btn-sm" style="display:none;" onclick="BFS_UI.tilt3D(-0.16)" title="Pitch Lower (Skim View)">Low</button>
+          <button id="btnTiltUp" class="btn btn-sm" style="display:none;" onclick="BFS_UI.tilt3D(0.16)" title="Pitch Higher (Overhead View)">High</button>
         </div>
 
         <div id="tutorialCoach" class="tutorial-coach"></div>
         <div id="chitToast" class="chit-toast"></div>
+        <div id="flyHint" class="fly-hint">WASD / Drag: Fly · Right-Drag / Shift: Orbit · Scroll / Pinch: Dive</div>
         <div id="hexBar" class="hex-bar"></div>
       </div>
 
@@ -441,6 +463,7 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
     </div>
   </div>
 
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
   <script>window.addEventListener('DOMContentLoaded', () => BFS_UI.init());</script>
 <script>
 /* === map_data.js === */
@@ -4272,7 +4295,730 @@ window.BFS_RENDERER = (() => {
     ctx.restore();
   }
 
-  return { initMapImage, render, hexVertices };
+  // Render only the tactical overlays (Victory hexes, ZOC/reachable, targets, hover path, tutorial) for 3D board texture
+  function drawOverlaysFor3D(ctx, state, uiState) {
+    const { w, h, dx, dy } = window.BFS_CAL;
+    ctx.clearRect(0, 0, w, h);
+
+    if (uiState.showOverlay) {
+      for (const [hid] of Object.entries(D.VICTORY_HEXES)) {
+        const pt = E.hexCenter(hid);
+        const gerHere = E.unitsAt(state, hid, 'german').length > 0;
+        drawHexPath(ctx, pt.x, pt.y, dx, dy);
+        ctx.fillStyle = gerHere ? 'rgba(56, 189, 248, 0.28)' : 'rgba(239, 68, 68, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = gerHere ? '#38bdf8' : '#f59e0b';
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+      }
+      const chuikov = E.getChuikov(state);
+      if (chuikov && chuikov.hex) {
+        const cpt = E.hexCenter(chuikov.hex);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cpt.x, cpt.y, dx * 2.35, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.72)';
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([7, 5]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (state.oilTanksState === 'burning') {
+      const pt = E.hexCenter(D.OIL_TANKS_HEX);
+      drawHexPath(ctx, pt.x, pt.y, dx, dy);
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.65)';
+      ctx.fill();
+    }
+
+    if (uiState.reachableHexes) {
+      for (const [hid, info] of Object.entries(uiState.reachableHexes)) {
+        const pt = E.hexCenter(hid);
+        drawHexPath(ctx, pt.x, pt.y, dx, dy);
+        ctx.fillStyle = info.isZOC ? 'rgba(245, 158, 11, 0.42)' : 'rgba(34, 197, 94, 0.34)';
+        ctx.fill();
+        ctx.strokeStyle = info.isZOC ? '#f59e0b' : '#22c55e';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+      }
+      const hInfo = uiState.hoveredHex && uiState.reachableHexes[uiState.hoveredHex];
+      if (hInfo && hInfo.path && hInfo.path.length > 1) {
+        ctx.save();
+        ctx.beginPath();
+        const p0 = E.hexCenter(hInfo.path[0]);
+        ctx.moveTo(p0.x, p0.y);
+        for (let i = 1; i < hInfo.path.length; i++) {
+          const pi = E.hexCenter(hInfo.path[i]);
+          ctx.lineTo(pi.x, pi.y);
+        }
+        ctx.strokeStyle = hInfo.isZOC ? '#fbbf24' : '#ffffff';
+        ctx.lineWidth = 3.8;
+        ctx.setLineDash([8, 4]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (uiState.targetHexes && uiState.targetHexes.length) {
+      for (const hid of uiState.targetHexes) {
+        const pt = E.hexCenter(hid);
+        drawHexPath(ctx, pt.x, pt.y, dx, dy);
+        ctx.fillStyle = uiState.targetColor || 'rgba(239, 68, 68, 0.38)';
+        ctx.fill();
+        ctx.strokeStyle = uiState.targetStroke || '#ef4444';
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+      }
+    }
+
+    if (uiState.selectedHex) {
+      const pt = E.hexCenter(uiState.selectedHex);
+      drawHexPath(ctx, pt.x, pt.y, dx, dy);
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 3.6;
+      ctx.stroke();
+    }
+    if (uiState.hoveredHex && uiState.hoveredHex !== uiState.selectedHex) {
+      const pt = E.hexCenter(uiState.hoveredHex);
+      drawHexPath(ctx, pt.x, pt.y, dx, dy);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+
+    const tut = uiState.tutorialEnabled && uiState.tutorialAdvice;
+    if (tut) {
+      ctx.save();
+      for (const hid of (tut.focusHexes || [])) {
+        if (!window.BFS_HEXES[hid]) continue;
+        const pt = E.hexCenter(hid);
+        drawHexPath(ctx, pt.x, pt.y, dx, dy);
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4; ctx.setLineDash([7, 4]); ctx.stroke(); ctx.setLineDash([]);
+      }
+      for (const hid of (tut.targetHexes || [])) {
+        if (!window.BFS_HEXES[hid]) continue;
+        const pt = E.hexCenter(hid);
+        drawHexPath(ctx, pt.x, pt.y, dx, dy);
+        ctx.strokeStyle = '#f472b6'; ctx.lineWidth = 4; ctx.setLineDash([6, 3]); ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+  }
+
+  return {
+    initMapImage,
+    render,
+    hexVertices,
+    drawCounter,
+    getSovietMapCanvas,
+    getMapImage: () => (mapReady ? mapImg : null),
+    drawOverlaysFor3D,
+  };
+})();
+
+</script>
+<script>
+/* === renderer3d.js === */
+// SPI Battle for Stalingrad — Three.js 3D Tabletop Flyover & Standing Billboard Counters
+
+window.BFS_RENDERER_3D = (() => {
+  const D = window.BFS_DATA;
+  const E = window.BFS_ENGINE;
+  const R2 = window.BFS_RENDERER;
+
+  const SCALE = 0.1; // 2048x1306 px -> 204.8 x 130.6 world units
+  let container = null;
+  let renderer = null;
+  let scene = null;
+  let camera = null;
+  let boardMesh = null;
+  let overlayMesh = null;
+  let overlayCanvas = null;
+  let overlayTex = null;
+  let sovietTex = null;
+  let spiTex = null;
+  let lastMapStyle = null;
+
+  let billboardGroup = null;
+  let billboards = []; // [{ group, hex, selected, baseY }]
+  const counterTexCache = new Map();
+  let cardGeo = null;
+  let baseGeo = null;
+  let baseMat = null;
+  let shadowGeo = null;
+  let shadowMat = null;
+  let selRingGeo = null;
+  let selRingMat = null;
+
+  let active = false;
+  let rafId = null;
+  let tourActive = false;
+  let tourT = 0;
+
+  // Smooth flyover camera state (target on board + spherical offset)
+  const cam = {
+    tx: 0, tz: 0,
+    yaw: 0,            // radians around Y
+    pitch: 0.62,       // radians above horizon (0.24 low flyover .. 1.46 top-down)
+    dist: 82,          // distance from target (16 street level .. 190 full board)
+    // Damped targets
+    goalTx: 0, goalTz: 0,
+    goalYaw: 0, goalPitch: 0.62, goalDist: 82,
+  };
+
+  const keys = new Set();
+  const raycaster = typeof THREE !== 'undefined' ? new THREE.Raycaster() : null;
+  const boardPlane = typeof THREE !== 'undefined' ? new THREE.Plane(new THREE.Vector3(0, 1, 0), 0) : null;
+
+  let callbacks = { onHexClick: null, onHexHover: null };
+  let lastState = null;
+  let lastUiState = null;
+
+  function mapToWorld(px, py) {
+    const cal = window.BFS_CAL;
+    return {
+      x: (px - cal.w / 2) * SCALE,
+      z: (py - cal.h / 2) * SCALE,
+    };
+  }
+
+  function worldToMap(wx, wz) {
+    const cal = window.BFS_CAL;
+    return {
+      x: wx / SCALE + cal.w / 2,
+      y: wz / SCALE + cal.h / 2,
+    };
+  }
+
+  function clampCamera() {
+    const cal = window.BFS_CAL;
+    const halfW = (cal.w * SCALE) * 0.52;
+    const halfH = (cal.h * SCALE) * 0.52;
+    cam.goalTx = Math.max(-halfW, Math.min(halfW, cam.goalTx));
+    cam.goalTz = Math.max(-halfH, Math.min(halfH, cam.goalTz));
+    cam.goalPitch = Math.max(0.22, Math.min(1.48, cam.goalPitch));
+    cam.goalDist = Math.max(15, Math.min(195, cam.goalDist));
+  }
+
+  function getCounterTexture(u, state, isSel, stackCount) {
+    const key = `${u.tpl}|${u.flipped ? 1 : 0}|${u.deployed ? 1 : 0}|${u.inSupply === false ? 0 : 1}|${isSel ? 1 : 0}|${stackCount}`;
+    if (counterTexCache.has(key)) return counterTexCache.get(key);
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 128, 128);
+    // Draw crisp 1970s SPI die-cut cardboard counter centered in 128x128
+    R2.drawCounter(g, u, 64, 68, 98, state, isSel, stackCount);
+    const tex = new THREE.CanvasTexture(c);
+    tex.anisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
+    tex.needsUpdate = true;
+    counterTexCache.set(key, tex);
+    return tex;
+  }
+
+  function init(mountEl, cbs = {}) {
+    if (typeof THREE === 'undefined') return false;
+    callbacks = cbs;
+    if (renderer) return true;
+    container = mountEl;
+
+    const cal = window.BFS_CAL;
+    const W = cal.w * SCALE;
+    const H = cal.h * SCALE;
+
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(container.clientWidth || 800, container.clientHeight || 600);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.touchAction = 'none';
+    container.appendChild(renderer.domElement);
+
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x141712);
+    scene.fog = new THREE.FogExp2(0x141712, 0.0024);
+
+    camera = new THREE.PerspectiveCamera(46, (container.clientWidth || 800) / (container.clientHeight || 600), 0.5, 600);
+
+    // Warm war-room tabletop lighting
+    const hemi = new THREE.HemisphereLight(0xfff6e0, 0x2d3228, 1.05);
+    scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xfff1d6, 0.55);
+    dir.position.set(-55, 110, 45);
+    scene.add(dir);
+
+    // Beveled War-Room Tabletop Base beneath the map
+    const tableGeo = new THREE.BoxGeometry(W + 6, 2.2, H + 6);
+    const tableMat = new THREE.MeshStandardMaterial({ color: 0x2b2117, roughness: 0.85, metalness: 0.08 });
+    const tableMesh = new THREE.Mesh(tableGeo, tableMat);
+    tableMesh.position.set(0, -1.18, 0);
+    scene.add(tableMesh);
+
+    // Brass trim frame around the board
+    const trimGeo = new THREE.BoxGeometry(W + 1.2, 0.22, H + 1.2);
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x8f7236, roughness: 0.5, metalness: 0.55 });
+    const trimMesh = new THREE.Mesh(trimGeo, trimMat);
+    trimMesh.position.set(0, -0.09, 0);
+    scene.add(trimMesh);
+
+    // Main Map Board Plane (y = 0)
+    const boardGeo = new THREE.PlaneGeometry(W, H);
+    boardGeo.rotateX(-Math.PI / 2);
+    const boardMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    boardMesh = new THREE.Mesh(boardGeo, boardMat);
+    boardMesh.position.y = 0;
+    scene.add(boardMesh);
+
+    // Live Tactical Overlay Plane (y = 0.08)
+    overlayCanvas = document.createElement('canvas');
+    overlayCanvas.width = cal.w;
+    overlayCanvas.height = cal.h;
+    overlayTex = new THREE.CanvasTexture(overlayCanvas);
+    overlayTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const ovGeo = new THREE.PlaneGeometry(W, H);
+    ovGeo.rotateX(-Math.PI / 2);
+    const ovMat = new THREE.MeshBasicMaterial({ map: overlayTex, transparent: true, depthWrite: false });
+    overlayMesh = new THREE.Mesh(ovGeo, ovMat);
+    overlayMesh.position.y = 0.09;
+    scene.add(overlayMesh);
+
+    // Shared geometries/materials for Standing Billboard Cardboard Counters
+    billboardGroup = new THREE.Group();
+    scene.add(billboardGroup);
+
+    cardGeo = new THREE.PlaneGeometry(3.8, 3.8);
+    baseGeo = new THREE.BoxGeometry(2.7, 0.24, 0.72);
+    baseMat = new THREE.MeshStandardMaterial({ color: 0x9b8b6e, roughness: 0.85 });
+    shadowGeo = new THREE.CircleGeometry(1.75, 16);
+    shadowGeo.rotateX(-Math.PI / 2);
+    shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false });
+    selRingGeo = new THREE.RingGeometry(1.85, 2.28, 24);
+    selRingGeo.rotateX(-Math.PI / 2);
+    selRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.92, depthWrite: false });
+
+    // Start centered on Mamayev Kurgan (1726) at a dramatic 3D angle!
+    focusHex('1726', 62, 0.56, -0.18, true);
+
+    attachInputListeners(renderer.domElement);
+    window.addEventListener('resize', handleResize);
+    return true;
+  }
+
+  function updateBoardTexture(mapStyle) {
+    if (!boardMesh) return;
+    const wantStyle = mapStyle === 'spi' ? 'spi' : 'soviet';
+    if (wantStyle === lastMapStyle && boardMesh.material.map) return;
+
+    if (wantStyle === 'soviet') {
+      if (!sovietTex) {
+        sovietTex = new THREE.CanvasTexture(R2.getSovietMapCanvas());
+        sovietTex.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+      }
+      boardMesh.material.map = sovietTex;
+      boardMesh.material.needsUpdate = true;
+      lastMapStyle = 'soviet';
+    } else {
+      const img = R2.getMapImage();
+      if (img) {
+        if (!spiTex) {
+          spiTex = new THREE.Texture(img);
+          spiTex.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+          spiTex.needsUpdate = true;
+        }
+        boardMesh.material.map = spiTex;
+        boardMesh.material.needsUpdate = true;
+        lastMapStyle = 'spi';
+      }
+    }
+  }
+
+  function syncState(state, uiState) {
+    if (!renderer || !state) return;
+    lastState = state;
+    lastUiState = uiState;
+
+    // 1. Sync map texture (1942 RKKA vs 1980 SPI)
+    updateBoardTexture(uiState.mapStyle);
+
+    // 2. Sync live tactical overlays
+    const octx = overlayCanvas.getContext('2d');
+    R2.drawOverlaysFor3D(octx, state, uiState);
+    overlayTex.needsUpdate = true;
+
+    // 3. Rebuild standing billboard cardboard counters per occupied hex
+    while (billboardGroup.children.length > 0) {
+      const child = billboardGroup.children.pop();
+      // Only dispose per-standee MeshBasicMaterial (textures & geometries are shared/cached!)
+      child.traverse(obj => {
+        if (obj.isMesh && obj.userData && obj.userData.disposeMat && obj.material) {
+          obj.material.dispose();
+        }
+      });
+    }
+    billboards = [];
+
+    const byHex = {};
+    for (const u of state.units) {
+      if (!u.alive || !u.hex) continue;
+      if (!byHex[u.hex]) byHex[u.hex] = [];
+      byHex[u.hex].push(u);
+    }
+
+    for (const [hid, stack] of Object.entries(byHex)) {
+      stack.sort((a, b) => {
+        if (a.type === 'chuikov') return -1;
+        if (b.type === 'chuikov') return 1;
+        if (a.flipped !== b.flipped) return a.flipped ? 1 : -1;
+        return b.fs1 - a.fs1;
+      });
+      const top = stack[0];
+      const isSel = uiState.selectedHex === hid || (state.movingStack && state.movingStack.hex === hid);
+      const pt = E.hexCenter(hid);
+      const wp = mapToWorld(pt.x, pt.y);
+
+      const g = new THREE.Group();
+      g.position.set(wp.x, 0, wp.z);
+      g.userData = { hex: hid };
+
+      // Soft contact shadow disc
+      const sh = new THREE.Mesh(shadowGeo, shadowMat);
+      sh.position.y = 0.12;
+      g.add(sh);
+
+      // Slotted cardboard standee pedestal
+      const base = new THREE.Mesh(baseGeo, baseMat);
+      base.position.y = 0.22;
+      g.add(base);
+
+      // Selection golden ring
+      if (isSel) {
+        const ring = new THREE.Mesh(selRingGeo, selRingMat);
+        ring.position.y = 0.14;
+        g.add(ring);
+      }
+
+      // Standing cardboard counter billboard (double-sided so you can fly behind it cleanly)
+      const tex = getCounterTexture(top, state, isSel, stack.length);
+      const cardMat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        alphaTest: 0.12,
+        side: THREE.DoubleSide,
+      });
+      const card = new THREE.Mesh(cardGeo, cardMat);
+      card.position.y = isSel ? 2.45 : 2.15;
+      card.userData = { hex: hid, disposeMat: true };
+      g.add(card);
+
+      billboardGroup.add(g);
+      billboards.push({ group: g, card, hex: hid, selected: isSel, baseY: isSel ? 2.45 : 2.15 });
+    }
+  }
+
+  function raycastHex(clientX, clientY) {
+    if (!renderer || !camera || !raycaster) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+    const ndc = new THREE.Vector2(nx, ny);
+    raycaster.setFromCamera(ndc, camera);
+
+    // 1. Check standing billboard counter hits first!
+    if (billboardGroup && billboardGroup.children.length > 0) {
+      const hits = raycaster.intersectObjects(billboardGroup.children, true);
+      for (const h of hits) {
+        const hex = h.object.userData?.hex || h.object.parent?.userData?.hex;
+        if (hex) return hex;
+      }
+    }
+    // 2. Fallback to board plane intersection
+    const hitPt = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(boardPlane, hitPt)) {
+      const mp = worldToMap(hitPt.x, hitPt.z);
+      return E.pixelToHex(mp.x, mp.y);
+    }
+    return null;
+  }
+
+  function attachInputListeners(dom) {
+    let dragMode = null; // 'pan' | 'orbit'
+    let startX = 0, startY = 0, lastX = 0, lastY = 0, moved = false;
+
+    dom.addEventListener('contextmenu', e => e.preventDefault());
+
+    dom.addEventListener('mousedown', e => {
+      if (!active) return;
+      tourActive = false;
+      dragMode = (e.button === 2 || e.shiftKey) ? 'orbit' : 'pan';
+      startX = lastX = e.clientX;
+      startY = lastY = e.clientY;
+      moved = false;
+    });
+
+    window.addEventListener('mousemove', e => {
+      if (!active) return;
+      if (dragMode) {
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) > 5) moved = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+
+        if (dragMode === 'orbit') {
+          cam.goalYaw -= dx * 0.0065;
+          cam.goalPitch += dy * 0.0055;
+        } else {
+          // Camera-relative ground glide
+          const panScale = cam.dist * 0.00145;
+          const sinY = Math.sin(cam.yaw), cosY = Math.cos(cam.yaw);
+          cam.goalTx += (-dx * cosY - dy * sinY) * panScale;
+          cam.goalTz += (dx * sinY - dy * cosY) * panScale;
+        }
+        clampCamera();
+      } else if (e.target === dom) {
+        const hid = raycastHex(e.clientX, e.clientY);
+        if (callbacks.onHexHover) callbacks.onHexHover(hid);
+      }
+    });
+
+    window.addEventListener('mouseup', e => {
+      if (!active || !dragMode) return;
+      const wasPan = dragMode === 'pan';
+      dragMode = null;
+      if (wasPan && !moved && e.target === dom) {
+        const hid = raycastHex(e.clientX, e.clientY);
+        if (hid && callbacks.onHexClick) callbacks.onHexClick(hid);
+      }
+    });
+
+    dom.addEventListener('wheel', e => {
+      if (!active) return;
+      e.preventDefault();
+      tourActive = false;
+      const factor = e.deltaY < 0 ? 0.88 : 1.13;
+      cam.goalDist *= factor;
+      clampCamera();
+    }, { passive: false });
+
+    // iOS & Touch controls: 1-finger tap/glide, 2-finger pinch altitude + rotate/tilt
+    let tState = null;
+    dom.addEventListener('touchstart', e => {
+      if (!active) return;
+      e.preventDefault();
+      tourActive = false;
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        tState = { mode: 'pan', sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY, moved: false };
+      } else if (e.touches.length >= 2) {
+        const a = e.touches[0], b = e.touches[1];
+        tState = {
+          mode: 'pinch',
+          dist: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY),
+          angle: Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX),
+          midY: (a.clientY + b.clientY) / 2,
+          moved: true,
+        };
+      }
+    }, { passive: false });
+
+    dom.addEventListener('touchmove', e => {
+      if (!active || !tState) return;
+      e.preventDefault();
+      if (tState.mode === 'pan' && e.touches.length === 1) {
+        const t = e.touches[0];
+        const dx = t.clientX - tState.lx;
+        const dy = t.clientY - tState.ly;
+        if (Math.hypot(t.clientX - tState.sx, t.clientY - tState.sy) > 8) tState.moved = true;
+        tState.lx = t.clientX; tState.ly = t.clientY;
+        const panScale = cam.dist * 0.0017;
+        const sinY = Math.sin(cam.yaw), cosY = Math.cos(cam.yaw);
+        cam.goalTx += (-dx * cosY - dy * sinY) * panScale;
+        cam.goalTz += (dx * sinY - dy * cosY) * panScale;
+        clampCamera();
+      } else if (e.touches.length >= 2) {
+        const a = e.touches[0], b = e.touches[1];
+        const nd = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+        const na = Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX);
+        const nMidY = (a.clientY + b.clientY) / 2;
+        if (tState.mode === 'pinch' && tState.dist > 10) {
+          cam.goalDist *= (tState.dist / Math.max(10, nd));
+          let da = na - tState.angle;
+          if (da > Math.PI) da -= Math.PI * 2;
+          if (da < -Math.PI) da += Math.PI * 2;
+          cam.goalYaw -= da * 0.9;
+          cam.goalPitch += (nMidY - tState.midY) * 0.005;
+          clampCamera();
+        }
+        tState = { mode: 'pinch', dist: nd, angle: na, midY: nMidY, moved: true };
+      }
+    }, { passive: false });
+
+    dom.addEventListener('touchend', e => {
+      if (!active || !tState) return;
+      e.preventDefault();
+      if (tState.mode === 'pan' && !tState.moved && e.changedTouches.length > 0) {
+        const t = e.changedTouches[0];
+        const hid = raycastHex(t.clientX, t.clientY);
+        if (hid && callbacks.onHexClick) callbacks.onHexClick(hid);
+      }
+      if (e.touches.length === 0) tState = null;
+    }, { passive: false });
+
+    // Keyboard WASD / Arrows / Q-E flight controls
+    window.addEventListener('keydown', e => {
+      if (!active) return;
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (['w','a','s','d','q','e','r','f','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) {
+        tourActive = false;
+        keys.add(k);
+      }
+    });
+    window.addEventListener('keyup', e => {
+      keys.delete(e.key.toLowerCase());
+    });
+  }
+
+  function handleResize() {
+    if (!renderer || !container || !active) return;
+    const w = container.clientWidth || 800;
+    const h = container.clientHeight || 600;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  }
+
+  // Curated Stalingrad Front Flyover Tour Waypoints
+  const TOUR_HEXES = ['1336', '1631', '1726', '2221', '2519', '2715', '2227'];
+
+  function animate(now) {
+    if (!active) return;
+    rafId = requestAnimationFrame(animate);
+
+    // Keyboard flight step
+    if (keys.size > 0) {
+      const spd = cam.dist * 0.016;
+      const sinY = Math.sin(cam.yaw), cosY = Math.cos(cam.yaw);
+      if (keys.has('w') || keys.has('arrowup'))    { cam.goalTx -= sinY * spd; cam.goalTz -= cosY * spd; }
+      if (keys.has('s') || keys.has('arrowdown'))  { cam.goalTx += sinY * spd; cam.goalTz += cosY * spd; }
+      if (keys.has('a') || keys.has('arrowleft'))  { cam.goalTx -= cosY * spd; cam.goalTz += sinY * spd; }
+      if (keys.has('d') || keys.has('arrowright')) { cam.goalTx += cosY * spd; cam.goalTz -= sinY * spd; }
+      if (keys.has('q')) cam.goalPitch += 0.022;
+      if (keys.has('e')) cam.goalPitch -= 0.022;
+      if (keys.has('r')) cam.goalYaw += 0.028;
+      if (keys.has('f')) cam.goalYaw -= 0.028;
+      clampCamera();
+    }
+
+    // Cinematic Auto-Flyover Tour
+    if (tourActive) {
+      tourT += 0.0022;
+      const idx = Math.floor(tourT) % TOUR_HEXES.length;
+      const next = (idx + 1) % TOUR_HEXES.length;
+      const frac = tourT - Math.floor(tourT);
+      const smooth = frac * frac * (3 - 2 * frac);
+      const p1 = E.hexCenter(TOUR_HEXES[idx]);
+      const p2 = E.hexCenter(TOUR_HEXES[next]);
+      const w1 = mapToWorld(p1.x, p1.y);
+      const w2 = mapToWorld(p2.x, p2.y);
+      cam.goalTx = w1.x + (w2.x - w1.x) * smooth;
+      cam.goalTz = w1.z + (w2.z - w1.z) * smooth;
+      cam.goalDist = 42;
+      cam.goalPitch = 0.40;
+      cam.goalYaw = Math.sin(tourT * 0.7) * 0.55;
+    }
+
+    // Smooth exponential damping
+    const damp = 0.14;
+    cam.tx += (cam.goalTx - cam.tx) * damp;
+    cam.tz += (cam.goalTz - cam.tz) * damp;
+    cam.yaw += (cam.goalYaw - cam.yaw) * damp;
+    cam.pitch += (cam.goalPitch - cam.pitch) * damp;
+    cam.dist += (cam.goalDist - cam.dist) * damp;
+
+    const horiz = Math.cos(cam.pitch) * cam.dist;
+    const cx = cam.tx + Math.sin(cam.yaw) * horiz;
+    const cy = Math.sin(cam.pitch) * cam.dist;
+    const cz = cam.tz + Math.cos(cam.yaw) * horiz;
+    camera.position.set(cx, Math.max(2.5, cy), cz);
+    camera.lookAt(cam.tx, 0.8, cam.tz);
+
+    // Cylindrical Y-axis billboarding: all counters stand upright and face the camera!
+    const bob = Math.sin(now * 0.0055) * 0.22;
+    for (let i = 0; i < billboards.length; i++) {
+      const b = billboards[i];
+      b.group.rotation.y = Math.atan2(cx - b.group.position.x, cz - b.group.position.z);
+      if (b.selected) b.card.position.y = b.baseY + bob;
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  function start(state, uiState) {
+    if (!renderer) return false;
+    active = true;
+    handleResize();
+    syncState(state, uiState);
+    if (!rafId) rafId = requestAnimationFrame(animate);
+    return true;
+  }
+
+  function stop() {
+    active = false;
+    tourActive = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+  }
+
+  function focusHex(hid, dist = 56, pitch = null, yaw = null, instant = false) {
+    if (!hid || !window.BFS_HEXES[hid]) return;
+    tourActive = false;
+    const pt = E.hexCenter(hid);
+    const wp = mapToWorld(pt.x, pt.y);
+    cam.goalTx = wp.x;
+    cam.goalTz = wp.z;
+    if (dist !== null) cam.goalDist = dist;
+    if (pitch !== null) cam.goalPitch = pitch;
+    if (yaw !== null) cam.goalYaw = yaw;
+    clampCamera();
+    if (instant) {
+      cam.tx = cam.goalTx; cam.tz = cam.goalTz;
+      cam.dist = cam.goalDist; cam.pitch = cam.goalPitch; cam.yaw = cam.goalYaw;
+    }
+  }
+
+  function fitBoard() {
+    tourActive = false;
+    cam.goalTx = 0; cam.goalTz = 0;
+    cam.goalDist = 152;
+    cam.goalPitch = 1.05;
+    cam.goalYaw = 0;
+    clampCamera();
+  }
+
+  function zoomBy(factor) {
+    tourActive = false;
+    cam.goalDist /= factor;
+    clampCamera();
+  }
+
+  function nudgeTilt(dp) {
+    tourActive = false;
+    cam.goalPitch += dp;
+    clampCamera();
+  }
+
+  function toggleTour() {
+    tourActive = !tourActive;
+    return tourActive;
+  }
+
+  return {
+    init, start, stop, syncState, focusHex, fitBoard, zoomBy, nudgeTilt, toggleTour,
+    isActive: () => active,
+  };
 })();
 
 </script>
@@ -5287,6 +6033,7 @@ window.BFS_UI = (() => {
     dragging: false, dragStart: null, didDrag: false,
     showOverlay: true,
     mapStyle: 'soviet', // 'soviet' (1942 RKKA) or 'spi' (1980 SPI scan)
+    is3D: false,
     hoveredHex: null,
     selectedHex: null,
     selectedUnitIds: [],
@@ -5329,6 +6076,10 @@ window.BFS_UI = (() => {
   }
 
   function fitMap() {
+    if (ui.is3D && window.BFS_RENDERER_3D) {
+      window.BFS_RENDERER_3D.fitBoard();
+      return;
+    }
     if (!canvas) return;
     const cw = canvas.clientWidth, ch = canvas.clientHeight;
     const cal = window.BFS_CAL;
@@ -5340,6 +6091,10 @@ window.BFS_UI = (() => {
   }
 
   function centerOnHex(hid, zoom = 1.05) {
+    if (ui.is3D && window.BFS_RENDERER_3D) {
+      window.BFS_RENDERER_3D.focusHex(hid, 52);
+      return;
+    }
     if (!canvas) return;
     const pt = E.hexCenter(hid);
     ui.cam.zoom = zoom;
@@ -6147,7 +6902,11 @@ window.BFS_UI = (() => {
   }
 
   function draw() {
-    if (canvas && state) R.render(canvas, state, ui);
+    if (ui.is3D && window.BFS_RENDERER_3D && state) {
+      window.BFS_RENDERER_3D.syncState(state, ui);
+    } else if (canvas && state) {
+      R.render(canvas, state, ui);
+    }
   }
 
   function updateAll() {
@@ -6403,7 +7162,59 @@ window.BFS_UI = (() => {
     if (btn) btn.textContent = ui.mapStyle === 'spi' ? 'Map: 1980 SPI' : 'Map: 1942 РККА';
     draw();
   }
+  function toggle3D() {
+    const R3 = window.BFS_RENDERER_3D;
+    if (!R3 || typeof THREE === 'undefined') {
+      showToast('3D Unavailable', 'Three.js could not be loaded (check internet connection).', true);
+      return;
+    }
+    const wrap = el('map3d');
+    ui.is3D = !ui.is3D;
+    if (ui.is3D) {
+      wrap.classList.add('active');
+      R3.init(wrap, {
+        onHexClick: (hid) => handleHexClick(hid),
+        onHexHover: (hid) => {
+          if (hid !== ui.hoveredHex) {
+            ui.hoveredHex = hid;
+            renderHexBar();
+            if (ui.reachableHexes) R3.syncState(state, ui);
+          }
+        }
+      });
+      R3.start(state, ui);
+    } else {
+      R3.stop();
+      wrap.classList.remove('active');
+      draw();
+    }
+    const btn = el('btn3D');
+    if (btn) {
+      btn.textContent = ui.is3D ? '2D Map' : '3D Fly';
+      btn.classList.toggle('btn-primary', ui.is3D);
+    }
+    for (const id of ['btnTour', 'btnTiltDown', 'btnTiltUp']) {
+      const b = el(id);
+      if (b) b.style.display = ui.is3D ? '' : 'none';
+    }
+    const hint = el('flyHint');
+    if (hint) hint.classList.toggle('show', ui.is3D);
+  }
+  function toggle3DTour() {
+    if (!ui.is3D || !window.BFS_RENDERER_3D) return;
+    const on = window.BFS_RENDERER_3D.toggleTour();
+    const b = el('btnTour');
+    if (b) b.classList.toggle('btn-primary', on);
+  }
+  function tilt3D(dp) {
+    if (!ui.is3D || !window.BFS_RENDERER_3D) return;
+    window.BFS_RENDERER_3D.nudgeTilt(dp);
+  }
   function zoomBy(factor) {
+    if (ui.is3D && window.BFS_RENDERER_3D) {
+      window.BFS_RENDERER_3D.zoomBy(factor);
+      return;
+    }
     const cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2;
     const oldZ = ui.cam.zoom;
     const newZ = Math.max(0.35, Math.min(2.6, oldZ * factor));
@@ -7026,7 +7837,7 @@ window.BFS_UI = (() => {
   }
 
   return {
-    init, fitMap, centerOnHex, zoomBy, toggleOverlay, toggleMapStyle,
+    init, fitMap, centerOnHex, zoomBy, toggleOverlay, toggleMapStyle, toggle3D, toggle3DTour, tilt3D,
     setAirType, adjAir, adjDiveSup, triggerKontr, passBombard, clearArty, deploySelectedArty,
     confirmAirTarget, removeSovietAirQueue, resolveSovietAirQueue,
     toggleAttackUnit, toggleAttackArty, adjStagedDive, setDefFireTarget, beginMoveInSupport, resumeStagedAttack, cancelStagedAttack, executeStagedAttack,
