@@ -242,7 +242,50 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
     padding-bottom: env(safe-area-inset-bottom);
   }
   .hex-bar { font-size: 11px; padding: 5px 8px; }
+  .tutorial-coach { max-width: calc(100% - 20px); top: 52px; left: 10px; font-size: 11.5px; }
 }
+
+/* Interactive Tutorial Coach Card */
+.tutorial-coach {
+  position: absolute; top: 50px; left: 10px; z-index: 25;
+  width: 340px; max-width: calc(100% - 20px);
+  background: rgba(20, 23, 19, 0.94); backdrop-filter: blur(6px);
+  border: 1.5px solid var(--brass); border-radius: 6px;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.62);
+  display: none; flex-direction: column; overflow: hidden;
+}
+.tutorial-coach.open { display: flex; }
+.tutorial-coach.minimized { width: auto; }
+.tut-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; background: rgba(212, 168, 75, 0.14);
+  border-bottom: 1px solid rgba(212, 168, 75, 0.28);
+}
+.tut-badge {
+  font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
+  color: #fde68a;
+}
+.tut-body { padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; }
+.tut-steps { display: flex; flex-wrap: wrap; gap: 4px; }
+.tut-step {
+  font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+  background: rgba(255,255,255,0.06); color: var(--muted); border: 1px solid var(--border);
+}
+.tut-step.done { background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.45); }
+.tut-step.active { background: rgba(212,168,75,0.22); color: #fde68a; border-color: var(--brass); }
+.tut-title { font-size: 13px; font-weight: 800; color: #f8fafc; line-height: 1.25; }
+.tut-action {
+  font-size: 12px; color: #e2e8f0; line-height: 1.38;
+  padding: 6px 8px; border-radius: 4px;
+  background: rgba(56, 189, 248, 0.11); border-left: 3px solid #38bdf8;
+}
+.tut-why {
+  font-size: 11px; color: #cbd5e1; line-height: 1.35;
+  padding: 5px 8px; border-radius: 4px;
+  background: rgba(255,255,255,0.04); border-left: 2px solid var(--brass);
+}
+.tut-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
 
 
 </style>
@@ -266,6 +309,7 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
       </div>
 
       <div class="top-actions">
+        <button id="btnTutorial" class="btn btn-sm" onclick="BFS_UI.toggleTutorial()" title="Toggle Guided Tutorial Coach">🎓 Coach</button>
         <button class="btn btn-sm" onclick="BFS_UI.openModal('crtModal')">CRT</button>
         <button class="btn btn-sm" onclick="BFS_UI.openModal('tecModal')">TEC</button>
         <button class="btn btn-sm" onclick="BFS_UI.openModal('rulesModal')">Rules</button>
@@ -286,6 +330,7 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
           <button class="btn btn-sm" onclick="BFS_UI.toggleOverlay()" title="Toggle Tactical Overlay">Overlay</button>
         </div>
 
+        <div id="tutorialCoach" class="tutorial-coach"></div>
         <div id="chitToast" class="chit-toast"></div>
         <div id="hexBar" class="hex-bar"></div>
       </div>
@@ -370,6 +415,14 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
             <option value="free">Free Setup Adjustment (Reposition Soviet, then German units)</option>
           </select>
         </label>
+        <div style="padding:10px;background:rgba(212,168,75,0.1);border:1px solid rgba(212,168,75,0.4);border-radius:5px;display:flex;flex-direction:column;gap:6px;">
+          <div style="font-size:11px;font-weight:800;color:var(--brass);text-transform:uppercase;letter-spacing:0.05em;">🎓 Guided Intro Tutorials (Optimal Play Coach)</div>
+          <div style="font-size:11.5px;color:var(--muted);">Step-by-step live coaching with map arrows &amp; tactical explanations for Turn 1.</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" style="flex:1;" onclick="BFS_UI.startTutorial('german')">German Tutorial</button>
+            <button class="btn btn-sm" style="flex:1;border-color:#de5f2c;color:#fed7aa;" onclick="BFS_UI.startTutorial('soviet')">Soviet Tutorial</button>
+          </div>
+        </div>
         <button class="btn btn-primary" style="width:100%;padding:8px;" onclick="BFS_UI.startNewGame()">Deploy Forces &amp; Begin</button>
       </div>
     </div>
@@ -3609,6 +3662,76 @@ window.BFS_RENDERER = (() => {
       drawCounter(ctx, top, pt.x, pt.y, cSize, state, isSel, stack.length);
     }
 
+    // 8. Interactive Tutorial Tactical Highlights (Focus rings + Target rings + Arrow)
+    const tut = uiState.tutorialEnabled && uiState.tutorialAdvice;
+    if (tut) {
+      ctx.save();
+      if (tut.focusHexes && tut.focusHexes.length) {
+        for (const hid of tut.focusHexes) {
+          if (!window.BFS_HEXES[hid]) continue;
+          const pt = E.hexCenter(hid);
+          drawHexPath(ctx, pt.x, pt.y, dx, dy);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 3.6;
+          ctx.setLineDash([6, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+      if (tut.targetHexes && tut.targetHexes.length) {
+        for (const hid of tut.targetHexes) {
+          if (!window.BFS_HEXES[hid]) continue;
+          const pt = E.hexCenter(hid);
+          drawHexPath(ctx, pt.x, pt.y, dx, dy);
+          ctx.strokeStyle = '#f472b6';
+          ctx.lineWidth = 3.6;
+          ctx.setLineDash([5, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+      if (tut.arrow && tut.arrow.length === 2 && tut.arrow[0] !== tut.arrow[1] && window.BFS_HEXES[tut.arrow[0]] && window.BFS_HEXES[tut.arrow[1]]) {
+        const p1 = E.hexCenter(tut.arrow[0]);
+        const p2 = E.hexCenter(tut.arrow[1]);
+        const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        const pad = dx * 0.42;
+        const sx = p1.x + Math.cos(ang) * pad;
+        const sy = p1.y + Math.sin(ang) * pad;
+        const ex = p2.x - Math.cos(ang) * pad;
+        const ey = p2.y - Math.sin(ang) * pad;
+
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+        ctx.lineWidth = 6.5;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3.4;
+        ctx.setLineDash([9, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Arrowhead
+        const headLen = 13;
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - headLen * Math.cos(ang - 0.45), ey - headLen * Math.sin(ang - 0.45));
+        ctx.lineTo(ex - headLen * Math.cos(ang + 0.45), ey - headLen * Math.sin(ang + 0.45));
+        ctx.closePath();
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.5;
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
@@ -3878,6 +4001,535 @@ window.BFS_AI = (() => {
 
 </script>
 <script>
+/* === tutorial.js === */
+// SPI Battle for Stalingrad (1980) — Interactive Tactical Tutorial Coach (Intro Scenario, Both Sides)
+
+window.BFS_TUTORIAL = (() => {
+  const D = window.BFS_DATA;
+  const E = window.BFS_ENGINE;
+
+  function findFriendlyArtillery(state, side) {
+    return state.units.filter(u =>
+      u.alive && u.side === side && !u.flipped && u.range > 0 &&
+      ['arty', 'mortar', 'rocket', 'tva', 'flotilla', 'flak_art'].includes(u.type)
+    );
+  }
+
+  function findUnflippedCombatStacks(state, side) {
+    const map = {};
+    for (const u of state.units) {
+      if (!u.alive || u.side !== side || u.flipped || u.nonStack || u.ma <= 0) continue;
+      if (['arty', 'mortar', 'rocket', 'tva', 'militia', 'worker', 'survivor'].includes(u.type)) continue;
+      if (!map[u.hex]) map[u.hex] = [];
+      map[u.hex].push(u);
+    }
+    return map;
+  }
+
+  function pickBestEnemyTarget(state, side, preferredHexes, allowAdjacent = true) {
+    const enemy = side === 'german' ? 'soviet' : 'german';
+    for (const h of preferredHexes) {
+      const eUnits = E.unitsAt(state, h, enemy).filter(u => !u.nonStack && u.type !== 'pontoon' && u.type !== 'survivor');
+      if (eUnits.length === 0) continue;
+      if (!allowAdjacent && E.hexNeighbors(h).some(nh => E.unitsAt(state, nh, side).length > 0)) continue;
+      return h;
+    }
+    // Fallback: any valid enemy hex
+    const all = [...new Set(state.units
+      .filter(u => u.alive && u.side === enemy && !u.nonStack && u.type !== 'pontoon' && u.type !== 'survivor' && window.BFS_HEXES[u.hex] !== 'e')
+      .map(u => u.hex))];
+    const filtered = allowAdjacent
+      ? all
+      : all.filter(h => !E.hexNeighbors(h).some(nh => E.unitsAt(state, nh, side).length > 0));
+    if (filtered.length === 0) return null;
+    filtered.sort((a, b) => {
+      const sa = E.unitsAt(state, a, enemy).length * 2 + (D.VICTORY_HEXES[a] ? 4 : 0);
+      const sb = E.unitsAt(state, b, enemy).length * 2 + (D.VICTORY_HEXES[b] ? 4 : 0);
+      return sb - sa;
+    });
+    return filtered[0];
+  }
+
+  function germanProgressSteps(state) {
+    const stage = state.stage;
+    const mamayevGer = E.unitsAt(state, '1726', 'german').length > 0;
+    const v = E.evaluateVictory(state);
+    return [
+      { label: '1. Air', done: stage !== 'GERMAN_AIR' && stage !== 'SOVIET_AIR', active: stage === 'GERMAN_AIR' },
+      { label: '2. Arty', done: !['GERMAN_AIR', 'SOVIET_AIR', 'BOMBARDMENT'].includes(stage), active: stage === 'BOMBARDMENT' },
+      { label: '3. Mamayev', done: mamayevGer, active: stage === 'GERMAN_INITIATIVE' && !mamayevGer },
+      { label: '4. 8+ VP', done: v.germanIntroVP >= 8, active: stage === 'GERMAN_INITIATIVE' && mamayevGer && v.germanIntroVP < 8 },
+      { label: '5. Hold', done: stage === 'GAME_OVER', active: stage === 'SOVIET_REACTION' || stage === 'FINAL_SOVIET_REACTION' },
+    ];
+  }
+
+  function sovietProgressSteps(state) {
+    const stage = state.stage;
+    const v = E.evaluateVictory(state);
+    return [
+      { label: '1. Air', done: stage !== 'GERMAN_AIR' && stage !== 'SOVIET_AIR', active: stage === 'GERMAN_AIR' },
+      { label: '2. Arty', done: !['GERMAN_AIR', 'SOVIET_AIR', 'BOMBARDMENT'].includes(stage), active: stage === 'BOMBARDMENT' },
+      { label: '3. React', done: stage === 'FINAL_SOVIET_REACTION' || stage === 'GAME_OVER', active: stage === 'GERMAN_INITIATIVE' || stage === 'SOVIET_REACTION' },
+      { label: '4. Final', done: stage === 'GAME_OVER', active: stage === 'FINAL_SOVIET_REACTION' },
+      { label: `Hold <8 VP (${v.germanIntroVP})`, done: stage === 'GAME_OVER' && v.germanIntroVP < 8, active: false },
+    ];
+  }
+
+  function getGermanAdvice(state, ui) {
+    const v = E.evaluateVictory(state);
+    const steps = germanProgressSteps(state);
+    const stage = state.stage;
+
+    if (stage === 'GAME_OVER') {
+      const won = state.winner === 'german';
+      return {
+        side: 'german',
+        badge: won ? 'VICTORY ACHIEVED' : 'DEBRIEF',
+        title: won ? 'German Victory on Turn 1!' : 'Turn 1 Complete — Tactical Debrief',
+        action: won
+          ? `You finished with ${v.germanIntroVP} VP (needed 8 VP). Ready to try the Soviet Tutorial or the full 7-Turn Campaign!`
+          : `You finished with ${v.germanIntroVP} VP (needed 8 VP). On your next attempt, focus on capturing Mamayev Kurgan (1726, 2 VP) early to halve Soviet Reactions, then roll up Station Nr. 2 (1136), Grain Elevators (1336/1435), Station Nr. 1 (1631), and Southern Ferry (1832).`,
+        why: 'In the Intro Scenario, 8 VP is most reliably reached in the South & Center (Mamayev 2 + Southern Ferry 2 + Station Nr. 2 + Station Nr. 1 + Grain Elevators = 8 VP).',
+        focusHexes: ['1726', '1832'],
+        targetHexes: [],
+        steps,
+      };
+    }
+
+    if (stage === 'GERMAN_AIR') {
+      const lvl = state.air.german.level;
+      const dive = state.air.german.dive;
+      if (lvl >= 4) {
+        const tgt = pickBestEnemyTarget(state, 'german', ['1136', '1526', '1621', '1620', '1336', '1726', '1631'], false);
+        return {
+          side: 'german',
+          badge: `GERMAN AIR · ${lvl} LVL / ${dive} DIVE`,
+          title: 'Spend Level Bombers in 16-pt Salvos',
+          action: tgt
+            ? `Keep Air Type on "Level", set allocation to 16 pts (or all remaining if < 16), and click hex ${tgt} to bomb the Soviet stack.`
+            : 'Spend remaining Level Bomber points on stacked Soviet hexes not adjacent to German units, then proceed to Bombardment.',
+          why: 'Level Bombers cannot be saved for Ground Combat and cannot bomb hexes adjacent to German units [5.33]. Using 16-pt salvos hits the 15–17 CRT column (guaranteed kills on 1–4) while spreading strikes across key choke points like Station Nr. 2 (1136) and 6th Guards Tank (1526).',
+          focusHexes: [],
+          targetHexes: tgt ? [tgt] : [],
+          primaryHex: tgt,
+          steps,
+        };
+      }
+      if (dive > 14) {
+        const tgt = pickBestEnemyTarget(state, 'german', ['1726', '1631', '1526', '1826', '1336'], true);
+        return {
+          side: 'german',
+          badge: `GERMAN AIR · SAVE 10–14 DIVE PTS`,
+          title: 'Trim Excess Dive Bombers — Keep a Reserve!',
+          action: tgt
+            ? `Switch to "Dive", set 2–4 pts, and snipe a high-value unit in ${tgt} (like the MG4s on Mamayev 1726 or KV-1 at 1631). Stop once you are down to 12–14 Dive pts!`
+            : 'Keep 12–14 Dive Bomber points in reserve, then click "End Air Phase → Bombardment".',
+          why: 'Pro tip [5.44]: Unused Dive Bombers carry into the Operations Stage as Close Air Support! Adding +6 or +8 Dive Bomber points to your Mamayev Kurgan or Grain Elevator Ground Attacks shifts you up 2–3 CRT columns without risking extra ground units.',
+          focusHexes: [],
+          targetHexes: tgt ? [tgt] : [],
+          primaryHex: tgt,
+          steps,
+        };
+      }
+      return {
+        side: 'german',
+        badge: 'GERMAN AIR COMPLETE',
+        title: `Great! ${dive} Dive Pts Saved for Ground Support`,
+        action: 'Click "End Air Phase → Bombardment" in the right sidebar to begin Artillery Bombardment.',
+        why: 'You spent all 80 Level Bomber points softening the perimeter while preserving a strong Stuka reserve for urban assaults.',
+        focusHexes: [],
+        targetHexes: [],
+        steps,
+      };
+    }
+
+    if (stage === 'BOMBARDMENT') {
+      if (state.bombardTurn !== 'german') {
+        return {
+          side: 'german',
+          badge: 'ARTILLERY BOMBARDMENT',
+          title: 'Soviet Counter-Battery Firing…',
+          action: 'Watch the Soviet artillery shot. Bombardment alternates one fire mission each until both sides pass.',
+          why: 'All Bombardment losses are simultaneous [6.11] — units eliminated during Bombardment still get to fire back before being removed at the end of the stage.',
+          focusHexes: [],
+          targetHexes: [],
+          steps,
+        };
+      }
+      const artys = findFriendlyArtillery(state, 'german');
+      if (artys.length > 0) {
+        // Find target in range of at least one German artillery
+        const prefTargets = ['1726', '1526', '1136', '1336', '1435', '1228', '1427', '1631'];
+        let chosenTgt = null;
+        let inRangeArtys = [];
+        for (const h of prefTargets) {
+          if (E.unitsAt(state, h, 'soviet').filter(u => !u.nonStack).length === 0) continue;
+          const shooters = artys.filter(a => E.hexDistance(a.hex, h) > 0 && E.hexDistance(a.hex, h) <= a.range);
+          if (shooters.length > 0) { chosenTgt = h; inRangeArtys = shooters; break; }
+        }
+        if (!chosenTgt) {
+          const anyTgt = pickBestEnemyTarget(state, 'german', [], true);
+          if (anyTgt) {
+            const shooters = artys.filter(a => E.hexDistance(a.hex, anyTgt) > 0 && E.hexDistance(a.hex, anyTgt) <= a.range);
+            if (shooters.length > 0) { chosenTgt = anyTgt; inRangeArtys = shooters; }
+          }
+        }
+        if (chosenTgt) {
+          const artyHexes = [...new Set(inRangeArtys.map(a => a.hex))].slice(0, 3);
+          const totalFS = inRangeArtys.slice(0, 4).reduce((s, a) => s + a.fs1, 0);
+          return {
+            side: 'german',
+            badge: `BOMBARDMENT · ${artys.length} BTRY READY`,
+            title: `Combine Artillery on Hex ${chosenTgt}`,
+            action: `Click your artillery at ${artyHexes.join(', ')} (you can select multiple hexes to combine up to ${totalFS} FS!), then click red-highlighted hex ${chosenTgt} to fire.`,
+            why: 'Unlike Soviet artillery, German batteries can combine fire from ANY hex in range [6.32]! Grouping your 170mm/210mm/150mm guns pushes you to the 18–26+ CRT column instead of wasting weak individual shots.',
+            focusHexes: artyHexes,
+            targetHexes: [chosenTgt],
+            arrow: [artyHexes[0], chosenTgt],
+            primaryHex: artyHexes[0],
+            steps,
+          };
+        }
+      }
+      return {
+        side: 'german',
+        badge: 'BOMBARDMENT COMPLETE',
+        title: 'Proceed to Operations Stage',
+        action: 'All in-range German artillery has fired (or save mobile SP guns to move/deploy later). Click "Pass Bombardment" to start German Initiative!',
+        why: 'Any unflipped German artillery can still move and Deploy (DP) during the Operations Stage to support Ground Attacks.',
+        focusHexes: [],
+        targetHexes: [],
+        steps,
+      };
+    }
+
+    if (stage === 'GERMAN_INITIATIVE') {
+      // Breakthrough active?
+      if (state.breakthrough && state.breakthrough.side === 'german') {
+        return {
+          side: 'german',
+          badge: `BREAKTHROUGH (${state.breakthrough.points} PTS)`,
+          title: 'Exploit Your Breakthrough!',
+          action: 'Click a gold-highlighted hex to advance into the cleared ground (or launch a 2nd Ground Attack against an adjacent enemy!). Click "Finish Breakthrough" when done.',
+          why: 'Breakthrough Points [10.7] are how you chain attacks and seize Victory Hexes in a single pulse before the Soviets can react!',
+          focusHexes: [],
+          targetHexes: ui.targetHexes || [],
+          steps,
+        };
+      }
+
+      const stacks = findUnflippedCombatStacks(state, 'german');
+      const stackHexes = Object.keys(stacks);
+      const totalUnflipped = stackHexes.reduce((s, h) => s + stacks[h].length, 0);
+      const mamayevGer = E.unitsAt(state, '1726', 'german').length > 0;
+
+      // Check if we already have >= 8 VP and few stacks left
+      if (totalUnflipped === 0 || (v.germanIntroVP >= 10 && totalUnflipped <= 8)) {
+        return {
+          side: 'german',
+          badge: `VP: ${v.germanIntroVP}/8 · READY TO FINISH`,
+          title: v.germanIntroVP >= 8 ? 'Strong Position — Finish German Initiative' : 'All Combat Stacks Moved',
+          action: 'Click "Finish German Moves → Final Soviet Reaction" when you are ready for the Soviet final counter-push.',
+          why: `You currently hold ${v.germanIntroVP} VP (need 8 VP after Final Soviet Reaction). Make sure your captured Victory Hexes (especially 1726 and 1832) have solid garrisons so the Soviets cannot snatch them back!`,
+          focusHexes: [],
+          targetHexes: [],
+          steps,
+        };
+      }
+
+      // Priority 1: Mamayev Kurgan (1726) not yet German!
+      if (!mamayevGer) {
+        // Find closest unflipped German stack to 1726 (71st Inf or 24th Pz)
+        const sorted = [...stackHexes].sort((a, b) => E.hexDistance(a, '1726') - E.hexDistance(b, '1726'));
+        const bestH = sorted[0];
+        const dist = E.hexDistance(bestH, '1726');
+        const hasEng = stacks[bestH].some(u => u.type === 'eng' || u.type === 'aeng');
+        return {
+          side: 'german',
+          badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.germanIntroVP}/8 VP`,
+          title: 'Priority #1: Storm Mamayev Kurgan (1726)',
+          action: dist <= 1
+            ? `Select your stack at ${bestH} and click "Ground Attack" → hex 1726! Include an Engineer${hasEng ? ' (you have one here!)' : ''} and add +6 to +8 Dive Bomber support.`
+            : `Select your stack at ${bestH}, click "Move", and advance toward Mamayev Kurgan (1726). Keep moving stacks one by one — do NOT click "Finish German Moves" yet!`,
+          why: 'Why Mamayev Kurgan first? While Soviets hold 1726, EVERY German attack draws 2 Reaction Chits [11.13] instead of 1! Capturing 1726 cuts Soviet Reactions in half AND scores 2 VP immediately. Engineers negate urban Col 5 die penalties [10.3].',
+          focusHexes: [bestH],
+          targetHexes: ['1726'],
+          arrow: [bestH, '1726'],
+          primaryHex: bestH,
+          steps,
+        };
+      }
+
+      // Priority 2: Southern Victory Hex chain (1136, 1336, 1435, 1631, 1832)
+      const southGoals = ['1136', '1336', '1435', '1631', '1832', '2026'].filter(h => E.unitsAt(state, h, 'german').length === 0);
+      if (southGoals.length > 0 && v.germanIntroVP < 10) {
+        const goal = southGoals[0];
+        const goalName = D.VICTORY_HEXES[goal]?.name || goal;
+        const sorted = [...stackHexes].sort((a, b) => E.hexDistance(a, goal) - E.hexDistance(b, goal));
+        const bestH = sorted[0];
+        const hasMobile = stacks[bestH].some(u => u.canOverrun);
+        return {
+          side: 'german',
+          badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.germanIntroVP}/8 VP`,
+          title: `Drive on ${goalName} (${goal})`,
+          action: `Select your stack at ${bestH} and push toward ${goalName} (${goal}). ${hasMobile ? 'Use "Overrun" (4 MP) to smash Soviet infantry in Clear hexes along the way!' : 'Use "Move" then "Ground Attack" with Engineers in urban hexes.'} Remember: move each division before ending the phase!`,
+          why: `You have ${v.germanIntroVP} VP (need 8 VP, aim for 9–10 VP so Final Soviet Reaction can't knock you below 8). Overrunning Clear hexes [7.4] lets 29th Mot, 14th Pz, and 24th Pz chew through the outer crust without stopping.`,
+          focusHexes: [bestH],
+          targetHexes: [goal],
+          arrow: [bestH, goal],
+          primaryHex: bestH,
+          steps,
+        };
+      }
+
+      // Priority 3: Pin the North / Central factories
+      const northGoals = ['2026', '2227', '2221', '2519', '2716'].filter(h => E.unitsAt(state, h, 'german').length === 0);
+      const goal = northGoals[0] || '2227';
+      const sorted = [...stackHexes].sort((a, b) => E.hexDistance(a, goal) - E.hexDistance(b, goal));
+      const bestH = sorted[0];
+      return {
+        side: 'german',
+        badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.germanIntroVP}/8 VP`,
+        title: `Apply Pressure on ${D.VICTORY_HEXES[goal]?.name || goal} (${goal})`,
+        action: `Advance your remaining stack at ${bestH} toward ${goal} to pin Soviet reserves and build a VP cushion above 8 VP. Once satisfied, click "Finish German Moves → Final Soviet Reaction".`,
+        why: 'You have already met the 8 VP threshold! Threatening Lazur (2026), Central Ferry (2227), and the Factories forces the Soviet Final Reaction to defend everywhere instead of counterattacking your southern VP hexes.',
+        focusHexes: [bestH],
+        targetHexes: [goal],
+        arrow: [bestH, goal],
+        primaryHex: bestH,
+        steps,
+      };
+    }
+
+    // Soviet Reaction / Final Soviet Reaction while playing Germany
+    return {
+      side: 'german',
+      badge: stage === 'FINAL_SOVIET_REACTION' ? 'FINAL SOVIET REACTION' : `SOVIET REACTION #${state.reactionCount}`,
+      title: stage === 'FINAL_SOVIET_REACTION' ? 'Hold Your 8+ VP Against the Final Push!' : 'Soviet Reaction Triggered!',
+      action: stage === 'FINAL_SOVIET_REACTION'
+        ? `The Soviet AI gets 2d6 stacks + Chuikov's radius to retake Victory Hexes. You currently hold ${v.germanIntroVP} VP — hold ≥ 8 VP to win!`
+        : 'A Soviet Reaction Chit was drawn! Once the Soviet AI finishes moving its 1d6 stacks (or rolls a 6 on an attack), control returns to your German Initiative Phase.',
+      why: 'Reaction Chits [11.0] are the signature pulse of Battle for Stalingrad — a Soviet Reaction does NOT end Turn 1; your unflipped German stacks resume right after!',
+      focusHexes: [],
+      targetHexes: [],
+      steps,
+    };
+  }
+
+  function getSovietAdvice(state, ui) {
+    const v = E.evaluateVictory(state);
+    const steps = sovietProgressSteps(state);
+    const stage = state.stage;
+
+    if (stage === 'GAME_OVER') {
+      const won = state.winner === 'soviet';
+      return {
+        side: 'soviet',
+        badge: won ? 'STALINGRAD HOLDS!' : 'DEBRIEF',
+        title: won ? 'Soviet Victory on Turn 1!' : 'Turn 1 Complete — Tactical Debrief',
+        action: won
+          ? `You held Germany to ${v.germanIntroVP} VP (they needed 8 VP)! Ready to try the German Tutorial or the full 7-Turn Campaign!`
+          : `Germany reached ${v.germanIntroVP} VP (needed 8 VP). Next time, prioritize reinforcing Mamayev Kurgan (1726) and the Ferries (1832/2227) in heavy terrain, and save your Final Reaction 2d6 stacks to retake exposed VP hexes!`,
+        why: 'To win Turn 1 as the Soviets, you do NOT need to hold the open steppe — trade outer Clear hexes for time and turn Mamayev Kurgan (1726), Station Nr. 1 (1631), and Southern Ferry (1832) into meat grinders.',
+        focusHexes: ['1726', '1832'],
+        targetHexes: [],
+        steps,
+      };
+    }
+
+    if (stage === 'GERMAN_AIR') {
+      return {
+        side: 'soviet',
+        badge: 'TURN 1 · GERMAN AIR PHASE',
+        title: 'Weather the Luftwaffe Storm',
+        action: 'Watch the German AI spend its 80 Level / 26 Dive Air Points. Soviet VVS has 0 Air Points on Turn 1 [5.1].',
+        why: 'Don\'t panic at early losses in the outskirts! Your real defense is in Heavy/Fortified city hexes (where air/artillery fire is halved or quartered [3.21]) and your Central Artillery Group.',
+        focusHexes: ['1726', '2023'],
+        targetHexes: [],
+        steps,
+      };
+    }
+
+    if (stage === 'BOMBARDMENT') {
+      if (state.bombardTurn !== 'soviet') {
+        return {
+          side: 'soviet',
+          badge: 'ARTILLERY BOMBARDMENT',
+          title: 'German Artillery Firing…',
+          action: 'Wait for the German battery to fire; Bombardment alternates back to you right after.',
+          why: 'Bombardment losses are simultaneous [6.11], so even if a Soviet battery takes a hit, it still gets to fire back before the stage ends!',
+          focusHexes: [],
+          targetHexes: [],
+          steps,
+        };
+      }
+      const artys = findFriendlyArtillery(state, 'soviet');
+      if (artys.length > 0) {
+        // Find a spotted German target in range of at least one Soviet artillery
+        const gerHexes = [...new Set(state.units.filter(u => u.alive && u.side === 'german' && !u.nonStack).map(u => u.hex))];
+        let bestTgt = null, bestShooters = [], bestScore = -1;
+        for (const h of gerHexes) {
+          if (!E.canSovietSpot(state, h).ok) continue;
+          const shooters = artys.filter(a => E.hexDistance(a.hex, h) > 0 && E.hexDistance(a.hex, h) <= a.range);
+          if (shooters.length === 0) continue;
+          const sc = E.unitsAt(state, h, 'german').length * 3 + (E.unitsAt(state, h, 'german').some(u => u.type === 'armor') ? 3 : 0);
+          if (sc > bestScore) { bestScore = sc; bestTgt = h; bestShooters = shooters; }
+        }
+        if (bestTgt) {
+          const aHex = bestShooters[0].hex;
+          // Adjacent Soviet artillery that can combine
+          const adjHexes = [...new Set(bestShooters.filter(a => E.hexDistance(a.hex, aHex) <= 1).map(a => a.hex))].slice(0, 3);
+          return {
+            side: 'soviet',
+            badge: `SOVIET BOMBARDMENT · ${artys.length} BTRY READY`,
+            title: `Fire Artillery at German Spearhead (${bestTgt})`,
+            action: `Select your artillery at ${adjHexes.join(' / ')} (Soviet artillery within 1 hex of each other can combine!) and click red-highlighted German hex ${bestTgt}.`,
+            why: 'Soviet spotting [6.12] works on any German hex within 1 hex of a Soviet combat unit OR within 5 hexes of Mamayev Kurgan (1726)! Hit dense German Panzer/Infantry stacks in Clear hexes where they get zero terrain cover.',
+            focusHexes: adjHexes,
+            targetHexes: [bestTgt],
+            arrow: [aHex, bestTgt],
+            primaryHex: aHex,
+            steps,
+          };
+        }
+      }
+      return {
+        side: 'soviet',
+        badge: 'BOMBARDMENT COMPLETE',
+        title: 'No Spotted German Targets Left in Range',
+        action: 'Click "Pass Bombardment" to begin the Operations Stage.',
+        why: 'On Turn 1, German deployments start mostly outside 1-hex spotting range — once they advance toward Stalingrad, your Reaction Phases will put them in the sights of your city garrisons!',
+        focusHexes: [],
+        targetHexes: [],
+        steps,
+      };
+    }
+
+    if (stage === 'GERMAN_INITIATIVE') {
+      return {
+        side: 'soviet',
+        badge: `GERMAN INITIATIVE · GER VP: ${v.germanIntroVP}/8`,
+        title: 'Watch the German Assault — Wait for a Reaction Chit!',
+        action: 'The German AI is moving and attacking. Every German attack draws 2 Reaction Chits while you hold Mamayev Kurgan (1726)! If prompted for an Instant Counterattack, accept if you have ≥ 6 FS against an exposed Panzer stack.',
+        why: 'As the Soviet commander, your turn happens in bursts whenever a "Soviet Reaction" chit is drawn, culminating in your huge 2d6 Final Soviet Reaction Phase.',
+        focusHexes: ['1726'],
+        targetHexes: [],
+        steps,
+      };
+    }
+
+    // SOVIET_REACTION or FINAL_SOVIET_REACTION
+    const isFinal = stage === 'FINAL_SOVIET_REACTION';
+    const chuikov = E.getChuikov(state);
+    const left = Math.max(0, state.sovietStackLimit - state.sovietStacksMoved);
+
+    // Check if Chuikov has unflipped stacks within 2 hexes
+    const stacks = findUnflippedCombatStacks(state, 'soviet');
+    const stackHexes = Object.keys(stacks);
+    const chuikovFreeHexes = (chuikov && !state.chuikovMovedThisPhase)
+      ? stackHexes.filter(h => E.hexDistance(h, chuikov.hex) <= 2)
+      : [];
+
+    if (chuikovFreeHexes.length > 0) {
+      const targetVP = ['1726', '1832', '1631', '2026', '2227'].find(h => E.unitsAt(state, h, 'soviet').length < 3 || E.unitsAt(state, h, 'german').length > 0) || '1726';
+      return {
+        side: 'soviet',
+        badge: `${isFinal ? 'FINAL REACTION' : 'REACTION #' + state.reactionCount} · STACKS ${state.sovietStacksMoved}/${state.sovietStackLimit}`,
+        title: `Use General Chuikov's FREE 2-Hex Command Radius!`,
+        action: `Move your stack at ${chuikovFreeHexes[0]} (within 2 hexes of Chuikov at ${chuikov.hex}) toward ${D.VICTORY_HEXES[targetVP]?.name || targetVP} (${targetVP}) — it costs ZERO of your stack limit! Move Chuikov himself LAST.`,
+        why: 'Case [11.22] is the #1 Soviet secret weapon: EVERY stack within 2 hexes of General Chuikov moves free as long as Chuikov hasn\'t moved yet this phase. Never move Chuikov first!',
+        focusHexes: [chuikovFreeHexes[0], chuikov.hex],
+        targetHexes: [targetVP],
+        arrow: [chuikovFreeHexes[0], targetVP],
+        primaryHex: chuikovFreeHexes[0],
+        steps,
+      };
+    }
+
+    if (isFinal) {
+      // Check if Germany has >= 8 VP and we can retake a VP hex
+      const gerVPHexes = Object.keys(D.VICTORY_HEXES).filter(h => E.unitsAt(state, h, 'german').length > 0);
+      if (v.germanIntroVP >= 8 && gerVPHexes.length > 0 && left > 0 && stackHexes.length > 0) {
+        // Pick weakest German-held VP hex
+        gerVPHexes.sort((a, b) => E.unitsAt(state, a, 'german').length - E.unitsAt(state, b, 'german').length);
+        const tgt = gerVPHexes[0];
+        const sorted = [...stackHexes].sort((a, b) => E.hexDistance(a, tgt) - E.hexDistance(b, tgt));
+        const bestH = sorted[0];
+        return {
+          side: 'soviet',
+          badge: `FINAL REACTION · GER AT ${v.germanIntroVP}/8 VP!`,
+          title: `Counterattack to Drop Germany Below 8 VP!`,
+          action: `Germany currently has ${v.germanIntroVP} VP! Move your stack at ${bestH} to contest or retake ${D.VICTORY_HEXES[tgt].name} (${tgt}) (${left} stacks left). Remember: rolling a 6 on a Soviet attack ends the phase, so do all defensive moves FIRST!`,
+          why: 'Victory in the Intro Scenario is checked right at the end of Final Soviet Reaction! Knocking Germany from 8 VP down to 7 VP wins the game on the spot.',
+          focusHexes: [bestH],
+          targetHexes: [tgt],
+          arrow: [bestH, tgt],
+          primaryHex: bestH,
+          steps,
+        };
+      }
+
+      const mp = state.militiaPlacedThisTurn || { south: 0, central: 0, north: 0 };
+      const militiaRemaining = (3 - mp.south) + (11 - mp.central) + (3 - mp.north);
+      if (militiaRemaining > 0 && left === 0) {
+        return {
+          side: 'soviet',
+          badge: `FINAL REACTION · GER VP: ${v.germanIntroVP}/8`,
+          title: 'Place Militia Reinforcements Before Ending Turn',
+          action: 'Click "Place Militia" in the sidebar and drop Militia onto threatened urban Victory Hexes (like 1726, 1631, 1832, 2026), then click "End Game Turn →"!',
+          why: 'Militia act as free casualty sponges in urban hexes — absorbing German CRT hits so your Guards, Tanks, and MG battalions stay alive.',
+          focusHexes: [],
+          targetHexes: ['1726', '1631', '1832'],
+          steps,
+        };
+      }
+    }
+
+    if (left > 0 && stackHexes.length > 0) {
+      // Reinforce threatened Victory Hex (prefer 1726, 1832, 1631, 1336)
+      const defendPriority = ['1726', '1832', '1631', '1336', '1435', '2026', '2227'];
+      const needDef = defendPriority.find(h => E.unitsAt(state, h, 'german').length === 0 && E.unitsAt(state, h, 'soviet').length < 3) || '1726';
+      const sorted = [...stackHexes].sort((a, b) => E.hexDistance(a, needDef) - E.hexDistance(b, needDef));
+      const bestH = sorted[0];
+      return {
+        side: 'soviet',
+        badge: `${isFinal ? 'FINAL REACTION' : 'REACTION #' + state.reactionCount} · ${left} STACKS LEFT`,
+        title: `Reinforce ${D.VICTORY_HEXES[needDef]?.name || needDef} (${needDef})`,
+        action: `Select your stack at ${bestH}, click "Move", and pull back into Heavy/Fortified urban hexes around ${needDef} (3 units max per hex). Avoid risky counterattacks until your line is plugged!`,
+        why: 'Soviets pay only 1 MP per hex in ALL terrain [3.21], and defend at 2× in Heavy Structures and 3× in Fortified/Bank hexes! Pulling exposed steppe units into the city makes German attacks bleed.',
+        focusHexes: [bestH],
+        targetHexes: [needDef],
+        arrow: [bestH, needDef],
+        primaryHex: bestH,
+        steps,
+      };
+    }
+
+    return {
+      side: 'soviet',
+      badge: isFinal ? 'FINAL REACTION COMPLETE' : 'REACTION COMPLETE',
+      title: isFinal ? 'End Turn 1 & Check Victory' : 'End Soviet Reaction Phase',
+      action: isFinal
+        ? `All stacks moved! Place any remaining Militia if desired, then click "End Game Turn →" (Germany currently has ${v.germanIntroVP} VP — < 8 VP is a Soviet win!).`
+        : 'You have used your Reaction stack allowance. Click "End Soviet Reaction →" to return to German Initiative.',
+      why: 'Every time you force a Reaction Phase and thicken Mamayev Kurgan or the Ferries, you bleed German momentum.',
+      focusHexes: [],
+      targetHexes: [],
+      steps,
+    };
+  }
+
+  function getAdvice(state, ui, tutorialSide) {
+    if (!state) return null;
+    const side = tutorialSide || (state.mode === 'vs_german_ai' ? 'soviet' : 'german');
+    return side === 'soviet' ? getSovietAdvice(state, ui) : getGermanAdvice(state, ui);
+  }
+
+  return { getAdvice };
+})();
+
+</script>
+<script>
 /* === ui.js === */
 // SPI Battle for Stalingrad — Interactive UI & Command Controller
 
@@ -3910,6 +4562,10 @@ window.BFS_UI = (() => {
     sovietAirQueue: [], // [5.21] Soviet pre-allocated air strikes
     reinforceIdx: null,
     toastTimer: null,
+    tutorialEnabled: false,
+    tutorialSide: 'german',
+    tutorialMinimized: false,
+    tutorialAdvice: null,
   };
 
   function el(id) { return document.getElementById(id); }
@@ -4676,6 +5332,60 @@ window.BFS_UI = (() => {
     `;
   }
 
+  function renderTutorialCoach() {
+    const box = el('tutorialCoach');
+    const btn = el('btnTutorial');
+    if (btn) btn.classList.toggle('btn-primary', !!ui.tutorialEnabled);
+    if (!box) return;
+    if (!ui.tutorialEnabled || !state || !window.BFS_TUTORIAL) {
+      ui.tutorialAdvice = null;
+      box.className = 'tutorial-coach';
+      box.innerHTML = '';
+      return;
+    }
+    const adv = window.BFS_TUTORIAL.getAdvice(state, ui, ui.tutorialSide);
+    ui.tutorialAdvice = adv;
+    if (!adv) {
+      box.className = 'tutorial-coach';
+      return;
+    }
+    const sideLabel = adv.side === 'german' ? 'GERMAN COACH' : 'SOVIET COACH';
+    if (ui.tutorialMinimized) {
+      box.className = 'tutorial-coach open minimized';
+      box.innerHTML = `
+        <div class="tut-head" style="border-bottom:none;cursor:pointer;" onclick="BFS_UI.toggleTutorialMin()">
+          <span class="tut-badge">🎓 ${sideLabel}: ${adv.title}</span>
+          <button class="btn btn-sm" style="padding:2px 6px;font-size:10px;">Expand</button>
+        </div>
+      `;
+      return;
+    }
+    const stepsHtml = (adv.steps || []).map(s =>
+      `<span class="tut-step ${s.done ? 'done' : (s.active ? 'active' : '')}">${s.done ? '✓ ' : ''}${s.label}</span>`
+    ).join('');
+    const focusHex = adv.primaryHex || (adv.focusHexes && adv.focusHexes[0]) || (adv.targetHexes && adv.targetHexes[0]) || null;
+    box.className = 'tutorial-coach open';
+    box.innerHTML = `
+      <div class="tut-head">
+        <span class="tut-badge">🎓 ${adv.badge}</span>
+        <div style="display:flex;gap:4px;">
+          <button class="btn btn-sm" style="padding:2px 6px;font-size:10px;" onclick="BFS_UI.toggleTutorialMin()" title="Minimize">_</button>
+          <button class="btn btn-sm" style="padding:2px 6px;font-size:10px;" onclick="BFS_UI.toggleTutorial()" title="Close Coach">✕</button>
+        </div>
+      </div>
+      <div class="tut-body">
+        <div class="tut-steps">${stepsHtml}</div>
+        <div class="tut-title">${adv.title}</div>
+        <div class="tut-action"><strong>Do this:</strong> ${adv.action}</div>
+        <div class="tut-why"><strong>Why:</strong> ${adv.why}</div>
+        <div class="tut-foot">
+          ${focusHex ? `<button class="btn btn-sm btn-primary" onclick="BFS_UI.focusTutorialHex('${focusHex}')">Show on Map (${focusHex})</button>` : ''}
+          <button class="btn btn-sm" onclick="BFS_UI.startTutorial('${adv.side === 'german' ? 'soviet' : 'german'}')">Switch to ${adv.side === 'german' ? 'Soviet' : 'German'} Tutorial</button>
+        </div>
+      </div>
+    `;
+  }
+
   function draw() {
     if (canvas && state) R.render(canvas, state, ui);
   }
@@ -4687,6 +5397,7 @@ window.BFS_UI = (() => {
     renderStackPanel();
     renderLog();
     renderHexBar();
+    renderTutorialCoach();
     draw();
     saveState();
     scheduleAI();
@@ -4823,10 +5534,89 @@ window.BFS_UI = (() => {
     }
     updateAll();
   }
-  function endPhase() {
+  function endPhase(force = false) {
+    if (!force && state && state.stage === 'GERMAN_INITIATIVE') {
+      const unflipped = state.units.filter(u =>
+        u.alive && u.side === 'german' && !u.flipped && u.ma > 0 && !u.nonStack &&
+        !['arty', 'mortar', 'rocket'].includes(u.type)
+      ).length;
+      if (unflipped >= 10) {
+        const v = E.evaluateVictory(state);
+        openActionModal(
+          'Finish All German Moves for Turn 1?',
+          `<div style="display:flex;flex-direction:column;gap:10px;">
+            <div>You still have <strong style="color:#fde68a;">${unflipped} unflipped German combat units</strong> ready to move and attack!</div>
+            <div style="font-size:12px;color:var(--muted);">
+              Clicking <strong>Finish German Moves</strong> ends the entire German Initiative Phase for Game Turn ${state.gt} and jumps straight to the <strong>Final Soviet Reaction Phase</strong>${state.scenario === 'intro' ? ' (which concludes the 1-Turn Introductory Scenario)' : ''}.
+            </div>
+            <div style="font-size:12px;">Current German Victory Points: <strong style="color:${v.germanIntroVP >= 8 ? '#86efac' : '#fca5a5'};">${v.germanIntroVP} / 8 VP needed</strong>.</div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+              <button class="btn btn-sm" onclick="BFS_UI.closeModal('actionModal')">Keep Moving German Units</button>
+              <button class="btn btn-sm btn-danger" onclick="BFS_UI.confirmEndPhase()">Yes, End German Moves</button>
+            </div>
+          </div>`
+        );
+        return;
+      }
+    }
     clearSelection();
     E.advanceStage(state);
     updateAll();
+  }
+  function confirmEndPhase() {
+    closeModal('actionModal');
+    endPhase(true);
+  }
+  function startTutorial(side = 'german') {
+    clearTimeout(aiTimer);
+    ui.tutorialEnabled = true;
+    ui.tutorialSide = side === 'soviet' ? 'soviet' : 'german';
+    ui.tutorialMinimized = false;
+    const mode = ui.tutorialSide === 'soviet' ? 'vs_german_ai' : 'vs_soviet_ai';
+    state = E.createGame({ scenario: 'intro', mode, freeSetup: false });
+    clearSelection();
+    closeModal('newGameModal');
+    centerOnHex('1726', 0.92);
+    showToast(
+      `🎓 ${ui.tutorialSide === 'german' ? 'GERMAN' : 'SOVIET'} TUTORIAL STARTED`,
+      ui.tutorialSide === 'german'
+        ? 'Goal: Capture ≥ 8 VP by Turn 1 end. Follow the blue/pink highlights & Coach card!'
+        : 'Goal: Hold Germany below 8 VP by Turn 1 end. Follow the Coach card step by step!'
+    );
+    updateAll();
+  }
+  function toggleTutorial() {
+    ui.tutorialEnabled = !ui.tutorialEnabled;
+    if (ui.tutorialEnabled && state) {
+      ui.tutorialSide = state.mode === 'vs_german_ai' ? 'soviet' : 'german';
+      ui.tutorialMinimized = false;
+    }
+    updateAll();
+  }
+  function toggleTutorialMin() {
+    ui.tutorialMinimized = !ui.tutorialMinimized;
+    renderTutorialCoach();
+  }
+  function focusTutorialHex(hid) {
+    if (!hid || !window.BFS_HEXES[hid]) return;
+    centerOnHex(hid, 1.08);
+    // If it's a friendly stack in our active phase, select it automatically for convenience
+    const side = actingSide();
+    if (state && !AI.isAITurn(state) && E.unitsAt(state, hid, side).some(u => !u.flipped)) {
+      ui.selectedHex = hid;
+      const units = E.unitsAt(state, hid, side).filter(u => !u.flipped);
+      if (state.stage === 'BOMBARDMENT') {
+        const artIds = units.filter(u => u.range > 0).map(u => u.id);
+        if (artIds.length) {
+          for (const id of artIds) if (!ui.selectedUnitIds.includes(id)) ui.selectedUnitIds.push(id);
+        }
+      } else {
+        ui.selectedUnitIds = units.filter(u => !u.nonStack && u.ma > 0).map(u => u.id);
+      }
+      updateAll();
+    } else {
+      draw();
+    }
   }
   function toggleOverlay() {
     ui.showOverlay = !ui.showOverlay;
@@ -5459,7 +6249,8 @@ window.BFS_UI = (() => {
     toggleAttackUnit, toggleAttackArty, adjStagedDive, setDefFireTarget, beginMoveInSupport, resumeStagedAttack, cancelStagedAttack, executeStagedAttack,
     toggleLossPick, confirmLossPick,
     pickCounterHex, execCounterattack, declineCounterattack, reshuffleChits,
-    setMode, pickReinforce, toggleUnit, finishStack, doneBreakthrough, endPhase,
+    setMode, pickReinforce, toggleUnit, finishStack, doneBreakthrough, endPhase, confirmEndPhase,
+    startTutorial, toggleTutorial, toggleTutorialMin, focusTutorialHex,
     openModal, closeModal, openNewGame, startNewGame,
     getState: () => state,
   };
