@@ -4279,6 +4279,7 @@ window.BFS_RENDERER = (() => {
 <script>
 /* === ai.js === */
 // SPI Battle for Stalingrad — Tactical AI Opponent (German & Soviet)
+// Coordinated Multi-Hex Assaults, Indirect Artillery, Heavy Dive Support & Breakthrough Exploitation
 
 window.BFS_AI = (() => {
   const D = window.BFS_DATA;
@@ -4292,6 +4293,17 @@ window.BFS_AI = (() => {
     if (state.mode === 'vs_soviet_ai' && actingSide === 'soviet') return true;
     if (state.mode === 'vs_german_ai' && actingSide === 'german') return true;
     return false;
+  }
+
+  function effectiveDefenderFS(state, targetHex, defSide) {
+    const defUnits = E.unitsAt(state, targetHex, defSide).filter(u => !u.nonStack);
+    const raw = defUnits.reduce((s, u) => s + u.fs1, 0);
+    const t = E.terrainAt(targetHex);
+    const col6 = defSide === 'soviet' ? t.col6 : t.col7;
+    if (col6 === 'triple') return raw * 3;
+    if (col6 === 'double') return raw * 2;
+    if (col6 === 'die-1') return raw * 1.35;
+    return raw;
   }
 
   // Execute one atomic AI action (so UI can animate/log step-by-step!)
@@ -4309,7 +4321,7 @@ window.BFS_AI = (() => {
     if (state.stage === 'GERMAN_AIR' || state.stage === 'SOVIET_AIR') {
       const incL = side === 'german' ? 4 : 3;
       const incD = 2;
-      // Try Level Bomber attack first
+      // Spend Level Bombers in concentrated 16-pt salvos on high-value non-adjacent targets
       if (state.air[side].level >= incL) {
         const candidates = [];
         const enemyHexes = [...new Set(state.units.filter(u => u.alive && u.side === enemy && !u.nonStack && u.type !== 'pontoon' && u.type !== 'survivor').map(u => u.hex))];
@@ -4318,8 +4330,13 @@ window.BFS_AI = (() => {
           if (side === 'german' && (tCode === 'v' || tCode === 'e')) continue;
           const adjFriend = E.hexNeighbors(h).some(nh => E.unitsAt(state, nh, side).length > 0);
           if (adjFriend) continue;
-          const cnt = E.unitsAt(state, h, enemy).filter(u => !u.nonStack).length;
-          const score = cnt * 3 + (D.VICTORY_HEXES[h] ? 4 : 0) + (tCode === 'c' ? 3 : tCode === 'l' ? 2 : 0);
+          const eUnits = E.unitsAt(state, h, enemy).filter(u => !u.nonStack);
+          const cnt = eUnits.length;
+          const fs = eUnits.reduce((s, u) => s + u.fs1, 0);
+          const isMamayev = h === D.MAMAYEV_HEX ? 9 : 0;
+          const isVH = D.VICTORY_HEXES[h] ? 5 : 0;
+          const coverBonus = (tCode === 'c' ? 4 : tCode === 'l' ? 3 : tCode === 'h' ? 1 : 0);
+          const score = cnt * 3 + fs * 0.6 + isMamayev + isVH + coverBonus;
           candidates.push({ h, score });
         }
         candidates.sort((a, b) => b.score - a.score);
@@ -4329,11 +4346,15 @@ window.BFS_AI = (() => {
           if (res.ok) return true;
         }
       }
-      // Save half of German Dive Bombers for ground support; spend excess now
-      const minKeepDive = side === 'german' ? Math.min(10, Math.floor(state.air.german.dive / 2)) : 0;
+      // German AI saves Dive Bombers (up to 18 pts) for Ground Attack Close Air Support [5.44]!
+      const minKeepDive = side === 'german' ? 18 : 0;
       if (state.air[side].dive >= minKeepDive + incD) {
         const enemyUnits = state.units.filter(u => u.alive && u.side === enemy && !u.nonStack && u.type !== 'pontoon' && u.type !== 'survivor' && window.BFS_HEXES[u.hex] !== 'e');
-        enemyUnits.sort((a, b) => b.fs1 - a.fs1);
+        enemyUnits.sort((a, b) => {
+          const va = a.fs1 + (D.VICTORY_HEXES[a.hex] ? 4 : 0) + (a.hex === D.MAMAYEV_HEX ? 5 : 0);
+          const vb = b.fs1 + (D.VICTORY_HEXES[b.hex] ? 4 : 0) + (b.hex === D.MAMAYEV_HEX ? 5 : 0);
+          return vb - va;
+        });
         if (enemyUnits.length > 0) {
           const pts = Math.min(state.air[side].dive - minKeepDive, 4);
           const spend = Math.max(incD, pts - (pts % incD));
@@ -4350,33 +4371,40 @@ window.BFS_AI = (() => {
       const artys = state.units.filter(u => u.alive && u.side === side && !u.flipped && u.range > 0 && (u.type === 'arty' || u.type === 'mortar' || u.type === 'rocket' || u.type === 'tva' || u.type === 'flotilla' || u.type === 'flak_art'));
       if (artys.length > 0) {
         const enemyHexes = [...new Set(state.units.filter(u => u.alive && u.side === enemy && !u.nonStack && u.type !== 'pontoon' && u.type !== 'survivor').map(u => u.hex))];
+        let bestMission = null;
         for (const a of artys) {
-          let bestH = null, bestSc = -1;
           for (const h of enemyHexes) {
             const dist = E.hexDistance(a.hex, h);
             if (dist === 0 || dist > a.range) continue;
             if (side === 'soviet' && !a.tva && a.type !== 'flotilla' && !E.canSovietSpot(state, h).ok) continue;
             if (a.tva && a.tvaFired === 1 && a.tvaFirstTarget && E.hexDistance(a.tvaFirstTarget, h) !== 1) continue;
-            const sc = E.unitsAt(state, h, enemy).length * 2 + (D.VICTORY_HEXES[h] ? 3 : 0);
-            if (sc > bestSc) { bestSc = sc; bestH = h; }
-          }
-          if (bestH) {
-            // Group eligible artillery that can combine with `a`
+            // Group up to 6 German batteries (anywhere in range [6.32]) or 3 adjacent Soviet batteries
             const group = [a.id];
+            let sumFS = a.fs1;
+            const maxGrp = side === 'german' ? 6 : 3;
             if (a.type !== 'flotilla') {
               for (const b of artys) {
                 if (b.id === a.id || b.tva !== a.tva || b.type === 'flotilla') continue;
-                if (E.hexDistance(b.hex, bestH) <= b.range && E.hexDistance(b.hex, bestH) > 0) {
+                const bd = E.hexDistance(b.hex, h);
+                if (bd > 0 && bd <= b.range) {
                   if (side === 'german' || a.tva || E.hexDistance(a.hex, b.hex) <= 1) {
                     group.push(b.id);
-                    if (group.length >= 3) break;
+                    sumFS += b.fs1;
+                    if (group.length >= maxGrp) break;
                   }
                 }
               }
             }
-            const res = E.resolveBombardment(state, side, group, bestH);
-            if (res.ok) return true;
+            const eUnits = E.unitsAt(state, h, enemy).filter(u => !u.nonStack);
+            const sc = eUnits.length * 3 + (D.VICTORY_HEXES[h] ? 5 : 0) + (h === D.MAMAYEV_HEX ? 8 : 0) + sumFS * 0.35;
+            if (!bestMission || sc > bestMission.sc) {
+              bestMission = { group, h, sc };
+            }
           }
+        }
+        if (bestMission) {
+          const res = E.resolveBombardment(state, side, bestMission.group, bestMission.h);
+          if (res.ok) return true;
         }
       }
       // Pass bombardment
@@ -4391,15 +4419,49 @@ window.BFS_AI = (() => {
       return true;
     }
 
-    // 3. BREAKTHROUGH CLEANUP
+    // 3. BREAKTHROUGH EXPLOITATION [10.7]
     if (state.breakthrough && state.breakthrough.side === side) {
       const bt = state.breakthrough;
-      if (bt.maxHexOnly && E.unitsAt(state, bt.maxHexOnly, enemy).length === 0) {
-        const moveIds = bt.unitIds.slice(0, E.maxStackAt(bt.maxHexOnly, side));
-        for (const id of moveIds) {
-          const u = state.units.find(x => x.id === id && x.alive);
-          if (u) u.hex = bt.maxHexOnly;
+      const objectives = Object.keys(D.VICTORY_HEXES).filter(h =>
+        side === 'german' ? E.unitsAt(state, h, 'german').length === 0 : E.unitsAt(state, h, 'german').length > 0
+      );
+      const targetPool = objectives.length ? objectives : ['1726', '1832', '2227', '2719'];
+
+      let dest = null;
+      if (bt.maxHexOnly && E.unitsAt(state, bt.maxHexOnly, enemy).filter(u => !u.nonStack).length === 0) {
+        dest = bt.maxHexOnly;
+      } else {
+        const fromHexes = [...new Set(bt.unitIds.map(id => state.units.find(u => u.id === id && u.alive)?.hex).filter(Boolean))];
+        const cands = new Set();
+        for (const fh of fromHexes) {
+          for (const nh of E.hexNeighbors(fh)) {
+            const tc = window.BFS_HEXES[nh];
+            if (tc === 'v' || tc === 'e') continue;
+            if (E.unitsAt(state, nh, enemy).filter(u => !u.nonStack).length === 0) {
+              cands.add(nh);
+            }
+          }
         }
+        let bestSc = -999;
+        for (const ch of cands) {
+          if (E.stackingCountAt(state, ch, side) >= E.maxStackAt(ch, side)) continue;
+          const minD = Math.min(...targetPool.map(o => E.hexDistance(ch, o)));
+          const isVH = (D.VICTORY_HEXES[ch] && E.unitsAt(state, ch, side).length === 0) ? 40 : 0;
+          const isMam = (ch === D.MAMAYEV_HEX && E.unitsAt(state, ch, side).length === 0) ? 30 : 0;
+          const sc = isVH + isMam - minD * 5;
+          if (sc > bestSc) { bestSc = sc; dest = ch; }
+        }
+      }
+      if (dest) {
+        const cap = Math.max(0, E.maxStackAt(dest, side) - E.stackingCountAt(state, dest, side));
+        const movers = bt.unitIds
+          .map(id => state.units.find(x => x.id === id && x.alive))
+          .filter(Boolean)
+          .sort((a, b) => b.fs1 - a.fs1)
+          .slice(0, Math.min(cap, Math.max(1, bt.points)));
+        for (const u of movers) u.hex = dest;
+        if (movers.length > 0 && dest === D.MAMAYEV_HEX) state.mamayevOwner = side;
+        if (movers.length > 0) E.addLog(state, `${side.toUpperCase()} exploited Breakthrough into ${dest} (${movers.length} unit(s)).`, 'important');
       }
       E.finishBreakthrough(state);
       return true;
@@ -4425,32 +4487,53 @@ window.BFS_AI = (() => {
           }
         }
       } else {
-        for (const gh of ['0235', '0230', '0225', '0415', '0505']) {
-          if (E.deployReinforcement(state, 'german', 0, gh).ok) { deployed = true; break; }
+        const edgeHexes = item.div === '371 Inf'
+          ? ['0244', '0243', '0242', '0241', '0144', '0143']
+          : ['0235', '0230', '0225', '0220', '0215', '0415', '0505'];
+        for (const gh of edgeHexes) {
+          if (window.BFS_HEXES[gh] && E.deployReinforcement(state, 'german', 0, gh).ok) { deployed = true; break; }
         }
       }
       if (deployed) return true;
+      // Drop undeployable reinforcement if ferries/edges blocked so AI never loops
+      state.pendingReinforcements[side].shift();
+      return true;
     }
 
-    // 5. OPERATIONS STAGE MOVEMENT & COMBAT
+    // 5. GERMAN OPERATIONS: Deploy unflipped German Artillery for Indirect Fire [7.6]
+    if (side === 'german') {
+      const undeployedArty = state.units.filter(u =>
+        u.alive && u.side === 'german' && !u.flipped && !u.deployed &&
+        ['arty', 'mortar', 'rocket', 'flak_art'].includes(u.type) && u.range > 0
+      );
+      if (undeployedArty.length > 0) {
+        const res = E.deployArtillery(state, undeployedArty.map(u => u.id));
+        if (res.ok) return true;
+      }
+    }
+
+    // 6. OPERATIONS STAGE MOVEMENT & COORDINATED COMBAT
     const objectives = Object.keys(D.VICTORY_HEXES).filter(h =>
-      side === 'german' ? E.unitsAt(state, h, 'german').length === 0 : E.unitsAt(state, h, 'german').length > 0 || E.unitsAt(state, h, 'soviet').length < 2
+      side === 'german'
+        ? E.unitsAt(state, h, 'german').length === 0
+        : E.unitsAt(state, h, 'german').length > 0 || E.unitsAt(state, h, 'soviet').length < 2
     );
     const targetPool = objectives.length ? objectives : ['1726', '2227', '1832', '2719'];
+    const mamayevNeed = side === 'german' && E.unitsAt(state, D.MAMAYEV_HEX, 'german').length === 0;
 
-    // Find eligible unflipped stacks
+    // Find eligible unflipped combat stacks
     const chuikov = E.getChuikov(state);
     const stacksByHex = {};
     for (const u of state.units) {
-      if (!u.alive || u.side !== side || u.flipped || u.ma <= 0 || u.nonStack || u.type === 'arty' || u.type === 'mortar' || u.type === 'rocket' || u.type === 'tva') continue;
+      if (!u.alive || u.side !== side || u.flipped || u.ma <= 0 || u.nonStack) continue;
+      if (['arty', 'mortar', 'rocket', 'tva', 'flak_art'].includes(u.type)) continue;
       if (side === 'soviet' && !u.inSupply) continue;
-      if (side === 'soviet' && u.type === 'militia') continue;
+      if (side === 'soviet' && (u.type === 'militia' || u.type === 'worker' || u.type === 'survivor')) continue;
       if (!stacksByHex[u.hex]) stacksByHex[u.hex] = [];
       stacksByHex[u.hex].push(u);
     }
 
     const hexList = Object.keys(stacksByHex);
-    // Filter Soviet stacks by stack limit / Chuikov radius
     const eligibleHexes = hexList.filter(h => {
       if (side === 'german') return true;
       const inChuikov = chuikov && !state.chuikovMovedThisPhase && E.hexDistance(h, chuikov.hex) <= 2;
@@ -4462,13 +4545,144 @@ window.BFS_AI = (() => {
       return true;
     }
 
-    // Pick best stack (prefer stacks adjacent to enemy for attack, or closest to an objective)
+    // GERMAN COORDINATED TACTICS:
+    // Step 6A: Move non-adjacent stacks into assault positions (and Overrun Clear hexes) FIRST so stacks converge!
+    if (side === 'german') {
+      const nonAdjHexes = eligibleHexes.filter(h =>
+        !E.hexNeighbors(h).some(nh => E.unitsAt(state, nh, 'soviet').filter(u => !u.nonStack).length > 0)
+      );
+
+      if (nonAdjHexes.length > 0) {
+        // Pick stack closest to Mamayev Kurgan (if uncaptured) or nearest uncaptured Victory Hex
+        nonAdjHexes.sort((a, b) => {
+          const da = Math.min(...targetPool.map(o => E.hexDistance(a, o)));
+          const db = Math.min(...targetPool.map(o => E.hexDistance(b, o)));
+          return da - db;
+        });
+        const chosenHex = nonAdjHexes[0];
+        const stack = stacksByHex[chosenHex];
+        const unitIds = stack.map(u => u.id);
+        const minMA = Math.min(...stack.map(u => u.inSupply ? u.ma : Math.ceil(u.ma / 2)));
+
+        const reach = E.getReachableHexes(state, unitIds, chosenHex, minMA);
+        let bestDest = null, bestDestSc = -999;
+        for (const [dh, info] of Object.entries(reach)) {
+          const minD = Math.min(...targetPool.map(o => E.hexDistance(dh, o)));
+          const mamD = mamayevNeed ? E.hexDistance(dh, D.MAMAYEV_HEX) : 20;
+          const adjE = E.hexNeighbors(dh).some(nh => E.unitsAt(state, nh, 'soviet').filter(u => !u.nonStack).length > 0);
+          const isVH = (D.VICTORY_HEXES[dh] && E.unitsAt(state, dh, 'german').length === 0) ? 45 : 0;
+          const isMam = (dh === D.MAMAYEV_HEX && mamayevNeed) ? 35 : 0;
+          const sc = isVH + isMam - minD * 5 - (mamayevNeed && mamD <= 6 ? mamD * 2.5 : 0) + (adjE ? 9 : 0);
+          if (sc > bestDestSc) { bestDestSc = sc; bestDest = dh; }
+        }
+
+        state.movingStack = { unitIds, hex: chosenHex, mpLeft: minMA, hasMoved: false, originHex: chosenHex };
+        if (bestDest && bestDest !== chosenHex) {
+          E.moveStackTo(state, unitIds, bestDest, reach[bestDest].cost);
+        }
+
+        const curHex = state.movingStack ? state.movingStack.hex : chosenHex;
+        // Opportunistic Overrun against weak Clear-hex Soviet stacks (avoid suiciding into AT guns!)
+        const adjEnemies = E.hexNeighbors(curHex).filter(nh => E.unitsAt(state, nh, 'soviet').filter(u => !u.nonStack).length > 0);
+        const overrunHex = adjEnemies.find(nh => {
+          if (!E.canOverrun(state, unitIds, nh)) return false;
+          const eU = E.unitsAt(state, nh, 'soviet').filter(u => !u.nonStack);
+          const hasAT = eU.some(u => u.type === 'at');
+          const attFS = stack.reduce((s, u) => s + u.fs1, 0) * 0.5;
+          const defFS = eU.reduce((s, u) => s + u.fs1 * (u.type === 'at' ? 3 : (u.type === 'armor' || u.type === 'flak' ? 2 : 1)), 0);
+          return (!hasAT && attFS >= defFS * 0.9) || attFS >= defFS * 1.4;
+        });
+        if (overrunHex) {
+          E.resolveOverrun(state, unitIds, overrunHex);
+          return true;
+        }
+
+        // If we moved adjacent to an enemy hex AND other unflipped German stacks are still waiting to move up,
+        // wait only if we'd be a weak solo attack; otherwise flip if we didn't get adjacent to any enemy
+        if (adjEnemies.length === 0 || (bestDest && D.VICTORY_HEXES[bestDest])) {
+          for (const u of stack) u.flipped = true;
+          state.movingStack = null;
+          return true;
+        }
+        // Leave movingStack cleared so this stack stays unflipped and joins a coordinated multi-hex assault in Step 6B!
+        state.movingStack = null;
+        // Mark as moved-into-position via a temporary flag so we don't pick it again in nonAdjHexes (it IS adjacent now!)
+        return true;
+      }
+
+      // Step 6B: All remaining unflipped German stacks are adjacent to Soviet units — execute COORDINATED MULTI-HEX ASSAULTS!
+      // Score every Soviet hex adjacent to at least one unflipped German stack
+      const targetSet = new Set();
+      for (const h of eligibleHexes) {
+        for (const nh of E.hexNeighbors(h)) {
+          if (E.unitsAt(state, nh, 'soviet').filter(u => !u.nonStack).length > 0) targetSet.add(nh);
+        }
+      }
+
+      let bestAssault = null;
+      for (const tgt of targetSet) {
+        // Gather ALL unflipped German combat units in ALL hexes adjacent to tgt
+        const attUnits = [];
+        for (const nh of E.hexNeighbors(tgt)) {
+          if (stacksByHex[nh]) attUnits.push(...stacksByHex[nh]);
+        }
+        if (attUnits.length === 0) continue;
+
+        // Gather Deployed German artillery in range of tgt [10.6]
+        const artyUnits = state.units.filter(u =>
+          u.alive && u.side === 'german' && !u.flipped && u.deployed && u.range > 0 &&
+          E.hexDistance(u.hex, tgt) > 0 && E.hexDistance(u.hex, tgt) <= u.range
+        );
+        const attFS = attUnits.reduce((s, u) => s + u.fs1, 0);
+        const artyFS = artyUnits.reduce((s, u) => s + u.fs1, 0) * (E.terrainAt(tgt).col4Sov || 1);
+        const hasEng = attUnits.some(u => u.type === 'eng' || u.type === 'aeng');
+        const defEff = effectiveDefenderFS(state, tgt, 'soviet');
+        const isVH = !!D.VICTORY_HEXES[tgt];
+        const isMam = tgt === D.MAMAYEV_HEX;
+
+        // Commit heavy Dive Bomber support on Victory Hexes & tough urban targets!
+        let divePts = 0;
+        const availDive = state.air.german.dive;
+        if (availDive >= 2) {
+          if (isMam || (isVH && defEff >= 10)) divePts = Math.min(availDive, 8);
+          else if (isVH || defEff >= 12) divePts = Math.min(availDive, 6);
+          else if (defEff >= 6) divePts = Math.min(availDive, 4);
+        }
+
+        const totalOff = attFS + artyFS + divePts + (hasEng ? 4 : 0);
+        const ratio = totalOff / Math.max(1, defEff);
+        const priority = (isMam ? 40 : 0) + (isVH ? 25 : 0) + ratio * 15 + attUnits.length * 2;
+        if (!bestAssault || priority > bestAssault.priority) {
+          bestAssault = { tgt, attUnits, artyUnits, divePts, ratio, totalOff, defEff, priority };
+        }
+      }
+
+      if (bestAssault && (bestAssault.ratio >= 0.72 || bestAssault.totalOff >= 20)) {
+        const res = E.resolveGroundAttack(state, {
+          attackerSide: 'german',
+          attackerUnitIds: bestAssault.attUnits.map(u => u.id),
+          targetHex: bestAssault.tgt,
+          attArtyIds: bestAssault.artyUnits.map(u => u.id),
+          divePts: bestAssault.divePts,
+        });
+        if (res.ok) return true;
+      }
+
+      // If remaining German stacks only face suicidal odds, flip the weakest stack to finish cleanly
+      const fallbackH = eligibleHexes[0];
+      for (const u of stacksByHex[fallbackH]) u.flipped = true;
+      state.movingStack = null;
+      return true;
+    }
+
+    // SOVIET OPERATIONS (defensive reinforcement + cautious counterattacks)
     let chosenHex = eligibleHexes[0];
     let bestPrio = -999;
     for (const h of eligibleHexes) {
       const adjEnemy = E.hexNeighbors(h).some(nh => E.unitsAt(state, nh, enemy).filter(u => !u.nonStack).length > 0);
       const minObjDist = Math.min(...targetPool.map(o => E.hexDistance(h, o)));
-      const prio = (adjEnemy ? 50 : 0) + stacksByHex[h].length * 4 - minObjDist;
+      const inChuikov = chuikov && !state.chuikovMovedThisPhase && E.hexDistance(h, chuikov.hex) <= 2;
+      const prio = (inChuikov ? 30 : 0) + (adjEnemy ? 20 : 0) + stacksByHex[h].length * 4 - minObjDist;
       if (prio > bestPrio) { bestPrio = prio; chosenHex = h; }
     }
 
@@ -4476,20 +4690,18 @@ window.BFS_AI = (() => {
     const unitIds = stack.map(u => u.id);
     const minMA = Math.min(...stack.map(u => u.inSupply ? u.ma : Math.ceil(u.ma / 2)));
 
-    // Count Soviet stack usage
-    if (side === 'soviet') {
-      const inChuikov = chuikov && !state.chuikovMovedThisPhase && E.hexDistance(chosenHex, chuikov.hex) <= 2;
-      if (!inChuikov) state.sovietStacksMoved++;
-    }
+    const inChuikov = chuikov && !state.chuikovMovedThisPhase && E.hexDistance(chosenHex, chuikov.hex) <= 2;
+    if (!inChuikov) state.sovietStacksMoved++;
 
-    // Move toward nearest objective if not already adjacent to enemy
     const reach = E.getReachableHexes(state, unitIds, chosenHex, minMA);
     let bestDest = null, bestDestSc = -999;
     for (const [dh, info] of Object.entries(reach)) {
       const minD = Math.min(...targetPool.map(o => E.hexDistance(dh, o)));
       const adjE = E.hexNeighbors(dh).some(nh => E.unitsAt(state, nh, enemy).filter(u => !u.nonStack).length > 0);
-      const isVH = D.VICTORY_HEXES[dh] ? 25 : 0;
-      const sc = -minD * 4 + (adjE ? 8 : 0) + isVH;
+      const isVH = D.VICTORY_HEXES[dh] ? 28 : 0;
+      const tc = window.BFS_HEXES[dh];
+      const cover = (tc === 'f' || tc === 'b') ? 10 : (tc === 'h' || tc === 's') ? 6 : 0;
+      const sc = -minD * 4 + (adjE ? 5 : 0) + isVH + cover;
       if (sc > bestDestSc) { bestDestSc = sc; bestDest = dh; }
     }
 
@@ -4499,36 +4711,25 @@ window.BFS_AI = (() => {
     }
 
     const curHex = state.movingStack ? state.movingStack.hex : chosenHex;
-    // Check for Overrun (German only) or Ground Attack!
     const adjEnemies = E.hexNeighbors(curHex).filter(nh => E.unitsAt(state, nh, enemy).filter(u => !u.nonStack).length > 0);
     if (adjEnemies.length > 0) {
-      // Try Overrun first if German mobile stack
-      if (side === 'german') {
-        const overrunHex = adjEnemies.find(nh => E.canOverrun(state, unitIds, nh));
-        if (overrunHex) {
-          E.resolveOverrun(state, unitIds, overrunHex);
-          return true;
-        }
-      }
-      // Pick weakest adjacent enemy hex for Ground Attack
       adjEnemies.sort((a, b) => E.unitsAt(state, a, enemy).length - E.unitsAt(state, b, enemy).length);
       const targetHex = adjEnemies[0];
       const attFS = stack.reduce((s, u) => s + u.fs1, 0);
-      const defFS = E.unitsAt(state, targetHex, enemy).reduce((s, u) => s + u.fs1, 0);
-      // Attack if reasonable odds (Germans more aggressive, Soviets cautious)
-      if (attFS >= (side === 'german' ? defFS * 0.7 : defFS * 1.1)) {
-        const divePts = (side === 'german' && state.air.german.dive >= 2 && D.VICTORY_HEXES[targetHex]) ? 2 : 0;
+      const defEff = effectiveDefenderFS(state, targetHex, enemy);
+      // Soviets attack cautiously (avoid rolling 6 early unless strong odds or retaking a VH)
+      const threshold = D.VICTORY_HEXES[targetHex] ? 1.0 : 1.3;
+      if (attFS >= defEff * threshold) {
         E.resolveGroundAttack(state, {
-          attackerSide: side,
+          attackerSide: 'soviet',
           attackerUnitIds: unitIds,
           targetHex,
-          divePts
+          divePts: 0
         });
         return true;
       }
     }
 
-    // Done moving stack -> flip units
     for (const u of stack) u.flipped = true;
     state.movingStack = null;
     return true;
@@ -4596,7 +4797,7 @@ window.BFS_TUTORIAL = (() => {
       { label: '1. Air', done: stage !== 'GERMAN_AIR' && stage !== 'SOVIET_AIR', active: stage === 'GERMAN_AIR' },
       { label: '2. Arty', done: !['GERMAN_AIR', 'SOVIET_AIR', 'BOMBARDMENT'].includes(stage), active: stage === 'BOMBARDMENT' },
       { label: '3. Mamayev', done: mamayevGer, active: stage === 'GERMAN_INITIATIVE' && !mamayevGer },
-      { label: '4. 8+ VP', done: v.germanIntroVP >= 8, active: stage === 'GERMAN_INITIATIVE' && mamayevGer && v.germanIntroVP < 8 },
+      { label: '4. 8+ VP', done: v.introVP >= 8, active: stage === 'GERMAN_INITIATIVE' && mamayevGer && v.introVP < 8 },
       { label: '5. Hold', done: stage === 'GAME_OVER', active: stage === 'SOVIET_REACTION' || stage === 'FINAL_SOVIET_REACTION' },
     ];
   }
@@ -4609,7 +4810,7 @@ window.BFS_TUTORIAL = (() => {
       { label: '2. Arty', done: !['GERMAN_AIR', 'SOVIET_AIR', 'BOMBARDMENT'].includes(stage), active: stage === 'BOMBARDMENT' },
       { label: '3. React', done: stage === 'FINAL_SOVIET_REACTION' || stage === 'GAME_OVER', active: stage === 'GERMAN_INITIATIVE' || stage === 'SOVIET_REACTION' },
       { label: '4. Final', done: stage === 'GAME_OVER', active: stage === 'FINAL_SOVIET_REACTION' },
-      { label: `Hold <8 VP (${v.germanIntroVP})`, done: stage === 'GAME_OVER' && v.germanIntroVP < 8, active: false },
+      { label: `Hold <8 VP (${v.introVP})`, done: stage === 'GAME_OVER' && v.introVP < 8, active: false },
     ];
   }
 
@@ -4625,8 +4826,8 @@ window.BFS_TUTORIAL = (() => {
         badge: won ? 'VICTORY ACHIEVED' : 'DEBRIEF',
         title: won ? 'German Victory on Turn 1!' : 'Turn 1 Complete — Tactical Debrief',
         action: won
-          ? `You finished with ${v.germanIntroVP} VP (needed 8 VP). Ready to try the Soviet Tutorial or the full 7-Turn Campaign!`
-          : `You finished with ${v.germanIntroVP} VP (needed 8 VP). On your next attempt, focus on capturing Mamayev Kurgan (1726, 2 VP) early to halve Soviet Reactions, then roll up Station Nr. 2 (1136), Grain Elevators (1336/1435), Station Nr. 1 (1631), and Southern Ferry (1832).`,
+          ? `You finished with ${v.introVP} VP (needed 8 VP). Ready to try the Soviet Tutorial or the full 7-Turn Campaign!`
+          : `You finished with ${v.introVP} VP (needed 8 VP). On your next attempt, focus on capturing Mamayev Kurgan (1726, 2 VP) early to halve Soviet Reactions, then roll up Station Nr. 2 (1136), Grain Elevators (1336/1435), Station Nr. 1 (1631), and Southern Ferry (1832).`,
         why: 'In the Intro Scenario, 8 VP is most reliably reached in the South & Center (Mamayev 2 + Southern Ferry 2 + Station Nr. 2 + Station Nr. 1 + Grain Elevators = 8 VP).',
         focusHexes: ['1726', '1832'],
         targetHexes: [],
@@ -4762,13 +4963,13 @@ window.BFS_TUTORIAL = (() => {
       const mamayevGer = E.unitsAt(state, '1726', 'german').length > 0;
 
       // Check if we already have >= 8 VP and few stacks left
-      if (totalUnflipped === 0 || (v.germanIntroVP >= 10 && totalUnflipped <= 8)) {
+      if (totalUnflipped === 0 || (v.introVP >= 10 && totalUnflipped <= 8)) {
         return {
           side: 'german',
-          badge: `VP: ${v.germanIntroVP}/8 · READY TO FINISH`,
-          title: v.germanIntroVP >= 8 ? 'Strong Position — Finish German Initiative' : 'All Combat Stacks Moved',
+          badge: `VP: ${v.introVP}/8 · READY TO FINISH`,
+          title: v.introVP >= 8 ? 'Strong Position — Finish German Initiative' : 'All Combat Stacks Moved',
           action: 'Click "Finish German Moves → Final Soviet Reaction" when you are ready for the Soviet final counter-push.',
-          why: `You currently hold ${v.germanIntroVP} VP (need 8 VP after Final Soviet Reaction). Make sure your captured Victory Hexes (especially 1726 and 1832) have solid garrisons so the Soviets cannot snatch them back!`,
+          why: `You currently hold ${v.introVP} VP (need 8 VP after Final Soviet Reaction). Make sure your captured Victory Hexes (especially 1726 and 1832) have solid garrisons so the Soviets cannot snatch them back!`,
           focusHexes: [],
           targetHexes: [],
           steps,
@@ -4784,7 +4985,7 @@ window.BFS_TUTORIAL = (() => {
         const hasEng = stacks[bestH].some(u => u.type === 'eng' || u.type === 'aeng');
         return {
           side: 'german',
-          badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.germanIntroVP}/8 VP`,
+          badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.introVP}/8 VP`,
           title: 'Priority #1: Storm Mamayev Kurgan (1726)',
           action: dist <= 1
             ? `Select your stack at ${bestH} and click "Ground Attack" → hex 1726! Include an Engineer${hasEng ? ' (you have one here!)' : ''} and add +6 to +8 Dive Bomber support.`
@@ -4800,7 +5001,7 @@ window.BFS_TUTORIAL = (() => {
 
       // Priority 2: Southern Victory Hex chain (1136, 1336, 1435, 1631, 1832)
       const southGoals = ['1136', '1336', '1435', '1631', '1832', '2026'].filter(h => E.unitsAt(state, h, 'german').length === 0);
-      if (southGoals.length > 0 && v.germanIntroVP < 10) {
+      if (southGoals.length > 0 && v.introVP < 10) {
         const goal = southGoals[0];
         const goalName = D.VICTORY_HEXES[goal]?.name || goal;
         const sorted = [...stackHexes].sort((a, b) => E.hexDistance(a, goal) - E.hexDistance(b, goal));
@@ -4808,10 +5009,10 @@ window.BFS_TUTORIAL = (() => {
         const hasMobile = stacks[bestH].some(u => u.canOverrun);
         return {
           side: 'german',
-          badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.germanIntroVP}/8 VP`,
+          badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.introVP}/8 VP`,
           title: `Drive on ${goalName} (${goal})`,
           action: `Select your stack at ${bestH} and push toward ${goalName} (${goal}). ${hasMobile ? 'Use "Overrun" (4 MP) to smash Soviet infantry in Clear hexes along the way!' : 'Use "Move" then "Ground Attack" with Engineers in urban hexes.'} Remember: move each division before ending the phase!`,
-          why: `You have ${v.germanIntroVP} VP (need 8 VP, aim for 9–10 VP so Final Soviet Reaction can't knock you below 8). Overrunning Clear hexes [7.4] lets 29th Mot, 14th Pz, and 24th Pz chew through the outer crust without stopping.`,
+          why: `You have ${v.introVP} VP (need 8 VP, aim for 9–10 VP so Final Soviet Reaction can't knock you below 8). Overrunning Clear hexes [7.4] lets 29th Mot, 14th Pz, and 24th Pz chew through the outer crust without stopping.`,
           focusHexes: [bestH],
           targetHexes: [goal],
           arrow: [bestH, goal],
@@ -4827,7 +5028,7 @@ window.BFS_TUTORIAL = (() => {
       const bestH = sorted[0];
       return {
         side: 'german',
-        badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.germanIntroVP}/8 VP`,
+        badge: `OPERATIONS · ${totalUnflipped} UNITS LEFT · ${v.introVP}/8 VP`,
         title: `Apply Pressure on ${D.VICTORY_HEXES[goal]?.name || goal} (${goal})`,
         action: `Advance your remaining stack at ${bestH} toward ${goal} to pin Soviet reserves and build a VP cushion above 8 VP. Once satisfied, click "Finish German Moves → Final Soviet Reaction".`,
         why: 'You have already met the 8 VP threshold! Threatening Lazur (2026), Central Ferry (2227), and the Factories forces the Soviet Final Reaction to defend everywhere instead of counterattacking your southern VP hexes.',
@@ -4845,7 +5046,7 @@ window.BFS_TUTORIAL = (() => {
       badge: stage === 'FINAL_SOVIET_REACTION' ? 'FINAL SOVIET REACTION' : `SOVIET REACTION #${state.reactionCount}`,
       title: stage === 'FINAL_SOVIET_REACTION' ? 'Hold Your 8+ VP Against the Final Push!' : 'Soviet Reaction Triggered!',
       action: stage === 'FINAL_SOVIET_REACTION'
-        ? `The Soviet AI gets 2d6 stacks + Chuikov's radius to retake Victory Hexes. You currently hold ${v.germanIntroVP} VP — hold ≥ 8 VP to win!`
+        ? `The Soviet AI gets 2d6 stacks + Chuikov's radius to retake Victory Hexes. You currently hold ${v.introVP} VP — hold ≥ 8 VP to win!`
         : 'A Soviet Reaction Chit was drawn! Once the Soviet AI finishes moving its 1d6 stacks (or rolls a 6 on an attack), control returns to your German Initiative Phase.',
       why: 'Reaction Chits [11.0] are the signature pulse of Battle for Stalingrad — a Soviet Reaction does NOT end Turn 1; your unflipped German stacks resume right after!',
       focusHexes: [],
@@ -4866,8 +5067,8 @@ window.BFS_TUTORIAL = (() => {
         badge: won ? 'STALINGRAD HOLDS!' : 'DEBRIEF',
         title: won ? 'Soviet Victory on Turn 1!' : 'Turn 1 Complete — Tactical Debrief',
         action: won
-          ? `You held Germany to ${v.germanIntroVP} VP (they needed 8 VP)! Ready to try the German Tutorial or the full 7-Turn Campaign!`
-          : `Germany reached ${v.germanIntroVP} VP (needed 8 VP). Next time, prioritize reinforcing Mamayev Kurgan (1726) and the Ferries (1832/2227) in heavy terrain, and save your Final Reaction 2d6 stacks to retake exposed VP hexes!`,
+          ? `You held Germany to ${v.introVP} VP (they needed 8 VP)! Ready to try the German Tutorial or the full 7-Turn Campaign!`
+          : `Germany reached ${v.introVP} VP (needed 8 VP). Next time, prioritize reinforcing Mamayev Kurgan (1726) and the Ferries (1832/2227) in heavy terrain, and save your Final Reaction 2d6 stacks to retake exposed VP hexes!`,
         why: 'To win Turn 1 as the Soviets, you do NOT need to hold the open steppe — trade outer Clear hexes for time and turn Mamayev Kurgan (1726), Station Nr. 1 (1631), and Southern Ferry (1832) into meat grinders.',
         focusHexes: ['1726', '1832'],
         targetHexes: [],
@@ -4946,7 +5147,7 @@ window.BFS_TUTORIAL = (() => {
     if (stage === 'GERMAN_INITIATIVE') {
       return {
         side: 'soviet',
-        badge: `GERMAN INITIATIVE · GER VP: ${v.germanIntroVP}/8`,
+        badge: `GERMAN INITIATIVE · GER VP: ${v.introVP}/8`,
         title: 'Watch the German Assault — Wait for a Reaction Chit!',
         action: 'The German AI is moving and attacking. Every German attack draws 2 Reaction Chits while you hold Mamayev Kurgan (1726)! If prompted for an Instant Counterattack, accept if you have ≥ 6 FS against an exposed Panzer stack.',
         why: 'As the Soviet commander, your turn happens in bursts whenever a "Soviet Reaction" chit is drawn, culminating in your huge 2d6 Final Soviet Reaction Phase.',
@@ -4987,7 +5188,7 @@ window.BFS_TUTORIAL = (() => {
     if (isFinal) {
       // Check if Germany has >= 8 VP and we can retake a VP hex
       const gerVPHexes = Object.keys(D.VICTORY_HEXES).filter(h => E.unitsAt(state, h, 'german').length > 0);
-      if (v.germanIntroVP >= 8 && gerVPHexes.length > 0 && left > 0 && stackHexes.length > 0) {
+      if (v.introVP >= 8 && gerVPHexes.length > 0 && left > 0 && stackHexes.length > 0) {
         // Pick weakest German-held VP hex
         gerVPHexes.sort((a, b) => E.unitsAt(state, a, 'german').length - E.unitsAt(state, b, 'german').length);
         const tgt = gerVPHexes[0];
@@ -4995,9 +5196,9 @@ window.BFS_TUTORIAL = (() => {
         const bestH = sorted[0];
         return {
           side: 'soviet',
-          badge: `FINAL REACTION · GER AT ${v.germanIntroVP}/8 VP!`,
+          badge: `FINAL REACTION · GER AT ${v.introVP}/8 VP!`,
           title: `Counterattack to Drop Germany Below 8 VP!`,
-          action: `Germany currently has ${v.germanIntroVP} VP! Move your stack at ${bestH} to contest or retake ${D.VICTORY_HEXES[tgt].name} (${tgt}) (${left} stacks left). Remember: rolling a 6 on a Soviet attack ends the phase, so do all defensive moves FIRST!`,
+          action: `Germany currently has ${v.introVP} VP! Move your stack at ${bestH} to contest or retake ${D.VICTORY_HEXES[tgt].name} (${tgt}) (${left} stacks left). Remember: rolling a 6 on a Soviet attack ends the phase, so do all defensive moves FIRST!`,
           why: 'Victory in the Intro Scenario is checked right at the end of Final Soviet Reaction! Knocking Germany from 8 VP down to 7 VP wins the game on the spot.',
           focusHexes: [bestH],
           targetHexes: [tgt],
@@ -5012,7 +5213,7 @@ window.BFS_TUTORIAL = (() => {
       if (militiaRemaining > 0 && left === 0) {
         return {
           side: 'soviet',
-          badge: `FINAL REACTION · GER VP: ${v.germanIntroVP}/8`,
+          badge: `FINAL REACTION · GER VP: ${v.introVP}/8`,
           title: 'Place Militia Reinforcements Before Ending Turn',
           action: 'Click "Place Militia" in the sidebar and drop Militia onto threatened urban Victory Hexes (like 1726, 1631, 1832, 2026), then click "End Game Turn →"!',
           why: 'Militia act as free casualty sponges in urban hexes — absorbing German CRT hits so your Guards, Tanks, and MG battalions stay alive.',
@@ -5048,7 +5249,7 @@ window.BFS_TUTORIAL = (() => {
       badge: isFinal ? 'FINAL REACTION COMPLETE' : 'REACTION COMPLETE',
       title: isFinal ? 'End Turn 1 & Check Victory' : 'End Soviet Reaction Phase',
       action: isFinal
-        ? `All stacks moved! Place any remaining Militia if desired, then click "End Game Turn →" (Germany currently has ${v.germanIntroVP} VP — < 8 VP is a Soviet win!).`
+        ? `All stacks moved! Place any remaining Militia if desired, then click "End Game Turn →" (Germany currently has ${v.introVP} VP — < 8 VP is a Soviet win!).`
         : 'You have used your Reaction stack allowance. Click "End Soviet Reaction →" to return to German Initiative.',
       why: 'Every time you force a Reaction Phase and thicken Mamayev Kurgan or the Ferries, you bleed German momentum.',
       focusHexes: [],
@@ -6123,7 +6324,7 @@ window.BFS_UI = (() => {
             <div style="font-size:12px;color:var(--muted);">
               Clicking <strong>Finish German Moves</strong> ends the entire German Initiative Phase for Game Turn ${state.gt} and jumps straight to the <strong>Final Soviet Reaction Phase</strong>${state.scenario === 'intro' ? ' (which concludes the 1-Turn Introductory Scenario)' : ''}.
             </div>
-            <div style="font-size:12px;">Current German Victory Points: <strong style="color:${v.germanIntroVP >= 8 ? '#86efac' : '#fca5a5'};">${v.germanIntroVP} / 8 VP needed</strong>.</div>
+            <div style="font-size:12px;">Current German Victory Points: <strong style="color:${v.introVP >= 8 ? '#86efac' : '#fca5a5'};">${v.introVP} / 8 VP needed</strong>.</div>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
               <button class="btn btn-sm" onclick="BFS_UI.closeModal('actionModal')">Keep Moving German Units</button>
               <button class="btn btn-sm btn-danger" onclick="BFS_UI.confirmEndPhase()">Yes, End German Moves</button>
