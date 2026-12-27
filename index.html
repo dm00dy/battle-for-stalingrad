@@ -407,6 +407,7 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
             <option value="vs_soviet_ai">Play as Germany vs. Soviet AI</option>
             <option value="vs_german_ai">Play as Soviet Union vs. German AI</option>
             <option value="hotseat">2-Player Hotseat (German &amp; Soviet)</option>
+            <option value="ai_vs_ai">AI vs. AI (Spectate Battle)</option>
           </select>
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;">
@@ -4286,6 +4287,7 @@ window.BFS_AI = (() => {
   function isAITurn(state) {
     if (state.stage === 'GAME_OVER') return false;
     if (state.mode === 'hotseat') return false;
+    if (state.mode === 'ai_vs_ai') return true;
     const actingSide = state.stage === 'BOMBARDMENT' ? state.bombardTurn : state.activeSide;
     if (state.mode === 'vs_soviet_ai' && actingSide === 'soviet') return true;
     if (state.mode === 'vs_german_ai' && actingSide === 'german') return true;
@@ -5103,6 +5105,8 @@ window.BFS_UI = (() => {
     tutorialSide: 'german',
     tutorialMinimized: false,
     tutorialAdvice: null,
+    aiPaused: false,
+    aiSpeedMs: 420,
   };
 
   function el(id) { return document.getElementById(id); }
@@ -5308,7 +5312,14 @@ window.BFS_UI = (() => {
   }
 
   function handleHexClick(hid) {
-    if (!hid || !state || state.stage === 'GAME_OVER' || AI.isAITurn(state)) return;
+    if (!hid || !state) return;
+    if (state.stage === 'GAME_OVER' || AI.isAITurn(state)) {
+      ui.selectedHex = hid;
+      renderStackPanel();
+      renderHexBar();
+      draw();
+      return;
+    }
     const side = actingSide();
     const enemy = side === 'german' ? 'soviet' : 'german';
 
@@ -5604,9 +5615,20 @@ window.BFS_UI = (() => {
     }
 
     if (AI.isAITurn(state)) {
+      const isSpec = state.mode === 'ai_vs_ai';
       box.innerHTML = `
-        <div class="side-title">${side.toUpperCase()} AI Executing</div>
-        <div style="color:var(--muted);font-size:12px;">The ${side === 'german' ? 'Wehrmacht' : 'Red Army'} commander is conducting operations...</div>
+        <div class="side-title">${side.toUpperCase()} AI ${ui.aiPaused ? 'Paused' : 'Executing'}</div>
+        <div style="color:var(--muted);font-size:12px;">The ${side === 'german' ? 'Wehrmacht' : 'Red Army'} commander is conducting operations${ui.aiPaused ? ' (paused)' : '...'}</div>
+        ${isSpec ? `
+          <div class="action-grid" style="margin-top:8px;">
+            <button class="btn btn-sm ${ui.aiPaused ? 'btn-ok' : 'btn-primary'}" onclick="BFS_UI.toggleAIPause()">${ui.aiPaused ? '▶ Resume' : '⏸ Pause'}</button>
+            <button class="btn btn-sm" onclick="BFS_UI.stepAIOnce()">Step +1</button>
+            <button class="btn btn-sm ${ui.aiSpeedMs === 420 ? 'btn-primary' : ''}" onclick="BFS_UI.setAISpeed(420)">1×</button>
+            <button class="btn btn-sm ${ui.aiSpeedMs === 180 ? 'btn-primary' : ''}" onclick="BFS_UI.setAISpeed(180)">2×</button>
+            <button class="btn btn-sm ${ui.aiSpeedMs === 50 ? 'btn-primary' : ''}" onclick="BFS_UI.setAISpeed(50)">4×</button>
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin-top:6px;">Tip: Click any hex on the map to inspect units while watching.</div>
+        ` : ''}
       `;
       return;
     }
@@ -5942,11 +5964,26 @@ window.BFS_UI = (() => {
 
   function scheduleAI() {
     clearTimeout(aiTimer);
-    if (state && AI.isAITurn(state)) {
+    if (state && AI.isAITurn(state) && !ui.aiPaused) {
       aiTimer = setTimeout(() => {
         if (AI.stepAI(state)) updateAll();
-      }, 420);
+      }, ui.aiSpeedMs || 420);
     }
+  }
+  function toggleAIPause() {
+    ui.aiPaused = !ui.aiPaused;
+    renderPhasePanel();
+    scheduleAI();
+  }
+  function stepAIOnce() {
+    clearTimeout(aiTimer);
+    ui.aiPaused = true;
+    if (state && AI.isAITurn(state) && AI.stepAI(state)) updateAll();
+  }
+  function setAISpeed(ms) {
+    ui.aiSpeedMs = ms;
+    renderPhasePanel();
+    scheduleAI();
   }
 
   function saveState() {
@@ -6184,6 +6221,7 @@ window.BFS_UI = (() => {
     const mode = el('selMode').value;
     const freeSetup = el('selSetup')?.value === 'free';
     clearTimeout(aiTimer);
+    ui.aiPaused = false;
     state = E.createGame({ scenario, mode, freeSetup });
     clearSelection();
     closeModal('newGameModal');
@@ -6447,6 +6485,7 @@ window.BFS_UI = (() => {
 
   function isHumanSide(side) {
     if (state.mode === 'hotseat') return true;
+    if (state.mode === 'ai_vs_ai') return false;
     if (state.mode === 'vs_soviet_ai') return side === 'german';
     if (state.mode === 'vs_german_ai') return side === 'soviet';
     return true;
@@ -6794,6 +6833,7 @@ window.BFS_UI = (() => {
     pickCounterHex, execCounterattack, declineCounterattack, reshuffleChits,
     setMode, pickReinforce, toggleUnit, finishStack, doneBreakthrough, endPhase, confirmEndPhase,
     startTutorial, toggleTutorial, toggleTutorialMin, focusTutorialHex,
+    toggleAIPause, stepAIOnce, setAISpeed,
     openModal, closeModal, openNewGame, startNewGame,
     getState: () => state,
   };
