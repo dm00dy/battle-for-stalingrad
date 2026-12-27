@@ -328,6 +328,7 @@ html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-co
           <button class="btn btn-sm" onclick="BFS_UI.fitMap()" title="Fit Entire Map">Fit</button>
           <button class="btn btn-sm" onclick="BFS_UI.centerOnHex('1726', 1.0)" title="Center on Mamayev Kurgan">Mamayev</button>
           <button class="btn btn-sm" onclick="BFS_UI.toggleOverlay()" title="Toggle Tactical Overlay">Overlay</button>
+          <button id="btnMapStyle" class="btn btn-sm" onclick="BFS_UI.toggleMapStyle()" title="Switch between 1942 Soviet RKKA Map and 1980 SPI Map">Map: 1942 РККА</button>
         </div>
 
         <div id="tutorialCoach" class="tutorial-coach"></div>
@@ -3486,6 +3487,536 @@ window.BFS_RENDERER = (() => {
     }
   }
 
+  // =========================================================================
+  // 1942 SOVIET RED ARMY GENERAL STAFF (ГЕНШТАБ РККА) TOPOGRAPHIC MAP CANVAS
+  // =========================================================================
+  let sovietMapCanvas = null;
+
+  function hashHex(hid) {
+    let h = 2166136261;
+    for (let i = 0; i < hid.length; i++) {
+      h ^= hid.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function seededRand(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  function findSharedHexEdge(h1, h2, dx, dy) {
+    const p1 = E.hexCenter(h1), p2 = E.hexCenter(h2);
+    const v1 = hexVertices(p1.x, p1.y, dx, dy);
+    const v2 = hexVertices(p2.x, p2.y, dx, dy);
+    const shared = [];
+    for (const a of v1) {
+      for (const b of v2) {
+        if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 3.5) {
+          shared.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+          break;
+        }
+      }
+    }
+    return shared.length >= 2 ? [shared[0], shared[1]] : null;
+  }
+
+  function getSovietMapCanvas() {
+    if (sovietMapCanvas) return sovietMapCanvas;
+    const cal = window.BFS_CAL;
+    const { w, h, dx, dy } = cal;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+
+    // 1. Aged 1942 Soviet linen-backed parchment paper base
+    const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+    bgGrad.addColorStop(0, '#e8dfc6');
+    bgGrad.addColorStop(0.5, '#e2d7bc');
+    bgGrad.addColorStop(1, '#d7cab0');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle paper fiber grain across whole map
+    ctx.fillStyle = getCardboardGrain(ctx);
+    ctx.fillRect(0, 0, w, h);
+
+    // Classic Soviet topographic coordinate grid (faint 1km-style blue-sepia hairlines)
+    ctx.save();
+    ctx.strokeStyle = 'rgba(72, 62, 46, 0.10)';
+    ctx.lineWidth = 1;
+    for (let x = 90; x < w - 30; x += 140) {
+      ctx.beginPath(); ctx.moveTo(x, 18); ctx.lineTo(x, h - 18); ctx.stroke();
+    }
+    for (let y = 90; y < h - 30; y += 140) {
+      ctx.beginPath(); ctx.moveTo(18, y); ctx.lineTo(w - 18, y); ctx.stroke();
+    }
+    ctx.restore();
+
+    // 2. Terrain Base Fills & Authentic 1942 RKKA Topographic Symbols
+    const TERRAIN_FILL = {
+      c: '#e7dec5', // Dry steppe parchment
+      e: '#d7cfb4', // Trans-Volga sandy-olive floodplain
+      v: '#89aebc', // Classic Soviet cartographic Volga cerulean-slate
+      b: '#cab590', // Steep Volga bluff
+      w: '#b8c59e', // Muted Soviet olive-sage woods
+      p: '#c5d0aa', // Parkland
+      i: '#e1d3b4', // Hill base
+      l: '#d7c7aa', // Light urban residential quarters
+      h: '#b5a38b', // Heavy stone/brick city blocks
+      f: '#93816e', // Fortified industrial/concrete complexes
+      s: '#9e8b74', // Special monumental structures
+    };
+
+    const hexIds = Object.keys(window.BFS_HEXES);
+    // Pass 2A: solid base fill (slightly inflated by 0.6px to prevent hairline seams)
+    for (const hid of hexIds) {
+      const tc = window.BFS_HEXES[hid];
+      const pt = E.hexCenter(hid);
+      drawHexPath(ctx, pt.x, pt.y, dx + 0.7, dy + 0.7);
+      ctx.fillStyle = TERRAIN_FILL[tc] || '#e7dec5';
+      ctx.fill();
+    }
+
+    // Pass 2B: bespoke topographic detailing clipped cleanly to each hex
+    for (const hid of hexIds) {
+      const tc = window.BFS_HEXES[hid];
+      const pt = E.hexCenter(hid);
+      const rand = seededRand(hashHex(hid));
+
+      ctx.save();
+      drawHexPath(ctx, pt.x, pt.y, dx, dy);
+      ctx.clip();
+
+      if (tc === 'v') {
+        // Subtle Volga river wave lines & depth shading
+        ctx.strokeStyle = 'rgba(226, 241, 246, 0.34)';
+        ctx.lineWidth = 1;
+        for (let i = 0; i < 4; i++) {
+          const wy = pt.y - 14 + i * 9 + (rand() - 0.5) * 3;
+          const wx = pt.x - 14 + (rand() - 0.5) * 6;
+          ctx.beginPath();
+          ctx.moveTo(wx, wy);
+          ctx.quadraticCurveTo(wx + 12, wy - 1.6, wx + 24, wy);
+          ctx.stroke();
+        }
+      } else if (tc === 'e') {
+        // East bank marsh/sand stippling
+        ctx.strokeStyle = 'rgba(92, 96, 68, 0.32)';
+        ctx.lineWidth = 0.9;
+        for (let i = 0; i < 4; i++) {
+          const mx = pt.x + (rand() - 0.5) * 26;
+          const my = pt.y + (rand() - 0.5) * 22;
+          ctx.beginPath(); ctx.moveTo(mx - 4, my); ctx.lineTo(mx + 4, my); ctx.stroke();
+        }
+      } else if (tc === 'b') {
+        // Volga bluff steep cliff hachures (pointing SE toward the river)
+        ctx.strokeStyle = 'rgba(94, 62, 34, 0.58)';
+        ctx.lineWidth = 1.1;
+        for (let i = -3; i <= 3; i++) {
+          const bx = pt.x + i * 5.2 - 3;
+          const by = pt.y - 10 + i * 2.1;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx + 7, by + 11);
+          ctx.stroke();
+        }
+      } else if (tc === 'w' || tc === 'p') {
+        // Soviet topographic hand-inked tree crowns
+        const count = tc === 'w' ? 8 : 4;
+        for (let i = 0; i < count; i++) {
+          const tx = pt.x + (rand() - 0.5) * 28;
+          const ty = pt.y + (rand() - 0.5) * 24;
+          const tr = 2.6 + rand() * 2.2;
+          ctx.beginPath();
+          ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(136, 156, 102, 0.45)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(72, 86, 48, 0.55)';
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        }
+      } else if (tc === 'i' || hid === D.MAMAYEV_HEX) {
+        // Concentric sepia topographic elevation contour rings + summit triangle
+        ctx.strokeStyle = 'rgba(134, 86, 42, 0.72)';
+        ctx.lineWidth = 1.15;
+        for (let r = 1; r <= 3; r++) {
+          ctx.beginPath();
+          ctx.ellipse(pt.x, pt.y + 1, dx * 0.14 * r, dy * 0.13 * r, (rand() - 0.5) * 0.4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        // Elevation spot triangle ▲
+        ctx.fillStyle = '#3b2818';
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y - 3.5);
+        ctx.lineTo(pt.x + 3.2, pt.y + 2.5);
+        ctx.lineTo(pt.x - 3.2, pt.y + 2.5);
+        ctx.closePath();
+        ctx.fill();
+      } else if (tc === 'l') {
+        // Light Structures: neat detached Soviet wooden/brick residential blocks
+        const rot = (rand() - 0.5) * 0.35;
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(rot);
+        ctx.fillStyle = 'rgba(92, 72, 52, 0.48)';
+        ctx.strokeStyle = 'rgba(58, 44, 30, 0.55)';
+        ctx.lineWidth = 0.7;
+        for (let gx = -12; gx <= 10; gx += 10) {
+          for (let gy = -10; gy <= 8; gy += 9) {
+            if (rand() < 0.25) continue;
+            const bw = 5.5 + rand() * 2.5;
+            const bh = 3.5 + rand() * 2.2;
+            ctx.fillRect(gx, gy, bw, bh);
+            ctx.strokeRect(gx, gy, bw, bh);
+          }
+        }
+      } else if (tc === 'h') {
+        // Heavy Structures: dense masonry city blocks with diagonal hatching
+        const rot = (rand() - 0.5) * 0.25;
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(rot);
+        ctx.fillStyle = 'rgba(66, 52, 42, 0.62)';
+        ctx.strokeStyle = 'rgba(42, 32, 24, 0.78)';
+        ctx.lineWidth = 0.85;
+        const blocks = [[-14,-11,11,8],[1,-11,12,7],[-14,0,10,10],[0,0,13,9]];
+        for (const [bx, by, bw, bh] of blocks) {
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeRect(bx, by, bw, bh);
+        }
+      } else if (tc === 'f' || tc === 's') {
+        // Fortified / Special Structures: heavy cross-hatched industrial/concrete bastions
+        ctx.strokeStyle = tc === 'f' ? 'rgba(84, 34, 24, 0.55)' : 'rgba(54, 48, 40, 0.62)';
+        ctx.lineWidth = 1.0;
+        for (let d = -36; d <= 36; d += 6) {
+          ctx.beginPath(); ctx.moveTo(pt.x + d, pt.y - 24); ctx.lineTo(pt.x + d + 20, pt.y + 24); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(pt.x + d + 20, pt.y - 24); ctx.lineTo(pt.x + d, pt.y + 24); ctx.stroke();
+        }
+        ctx.fillStyle = tc === 'f' ? 'rgba(62, 40, 32, 0.48)' : 'rgba(56, 50, 44, 0.52)';
+        ctx.fillRect(pt.x - 13, pt.y - 8, 26, 16);
+        ctx.strokeStyle = tc === 'f' ? '#5c1f16' : '#2f2922';
+        ctx.lineWidth = 1.3;
+        ctx.strokeRect(pt.x - 13, pt.y - 8, 26, 16);
+      } else if (tc === 'c') {
+        // Occasional faint steppe contour arc
+        if (rand() < 0.24) {
+          ctx.strokeStyle = 'rgba(138, 96, 52, 0.22)';
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.arc(pt.x + (rand() - 0.5) * 18, pt.y + 18, 16 + rand() * 10, Math.PI * 1.15, Math.PI * 1.85);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 3. Roads (double-cased Soviet ochre-brown roads from BFS_EDGES.roads)
+    if (window.BFS_EDGES && window.BFS_EDGES.roads) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      // Outer dark sepia casing
+      ctx.strokeStyle = '#5c3c22';
+      ctx.lineWidth = 4.4;
+      for (const edge of window.BFS_EDGES.roads) {
+        const [a, b] = edge.split('-');
+        if (!window.BFS_HEXES[a] || !window.BFS_HEXES[b]) continue;
+        const p1 = E.hexCenter(a), p2 = E.hexCenter(b);
+        ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+      }
+      // Inner warm ochre roadbed
+      ctx.strokeStyle = '#d9b57c';
+      ctx.lineWidth = 2.1;
+      for (const edge of window.BFS_EDGES.roads) {
+        const [a, b] = edge.split('-');
+        if (!window.BFS_HEXES[a] || !window.BFS_HEXES[b]) continue;
+        const p1 = E.hexCenter(a), p2 = E.hexCenter(b);
+        ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 4. Rivers & Balkas / Gullies (exact shared hex edges from BFS_EDGES.rivers)
+    if (window.BFS_EDGES && window.BFS_EDGES.rivers) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (const edge of window.BFS_EDGES.rivers) {
+        const [a, b] = edge.split('-');
+        if (!window.BFS_HEXES[a] || !window.BFS_HEXES[b]) continue;
+        const seg = findSharedHexEdge(a, b, dx, dy);
+        if (!seg) continue;
+        ctx.strokeStyle = '#47798e';
+        ctx.lineWidth = 3.6;
+        ctx.beginPath(); ctx.moveTo(seg[0][0], seg[0][1]); ctx.lineTo(seg[1][0], seg[1][1]); ctx.stroke();
+        ctx.strokeStyle = '#a4cad7';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(seg[0][0], seg[0][1]); ctx.lineTo(seg[1][0], seg[1][1]); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 5. Delicate Sepia Hex Grid & Crisp Small Coordinate Numerals
+    ctx.save();
+    ctx.strokeStyle = 'rgba(66, 52, 34, 0.30)';
+    ctx.lineWidth = 0.85;
+    for (const hid of hexIds) {
+      const pt = E.hexCenter(hid);
+      drawHexPath(ctx, pt.x, pt.y, dx, dy);
+      ctx.stroke();
+    }
+    ctx.font = '600 7.5px Georgia, "Times New Roman", serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (const hid of hexIds) {
+      const pt = E.hexCenter(hid);
+      const tc = window.BFS_HEXES[hid];
+      ctx.fillStyle = (tc === 'f' || tc === 'h' || tc === 's') ? 'rgba(245, 238, 220, 0.65)' : 'rgba(64, 48, 32, 0.56)';
+      ctx.fillText(hid, pt.x, pt.y - dy * 0.54);
+    }
+    ctx.restore();
+
+    // 6. Operational Soviet Markings: TVA Emplacements, Volga Flotilla Line, Ferries
+    ctx.save();
+    // TVA Artillery Emplacements (Red Army tactical firing arcs 'О.П.')
+    for (const [hid, cap] of Object.entries(D.TVA_HEXES)) {
+      if (!window.BFS_HEXES[hid]) continue;
+      const pt = E.hexCenter(hid);
+      ctx.strokeStyle = 'rgba(153, 27, 27, 0.62)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 11, Math.PI * 0.75, Math.PI * 1.45);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(153, 27, 27, 0.72)';
+      ctx.font = '700 7.5px Georgia, serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillText(`О.П.${cap}`, pt.x, pt.y + 15);
+    }
+
+    // Volga Flotilla Line (dashed navy operational line)
+    if (D.FLOTILLA_HEXES && D.FLOTILLA_HEXES.length > 1) {
+      ctx.beginPath();
+      const fp0 = E.hexCenter(D.FLOTILLA_HEXES[0]);
+      ctx.moveTo(fp0.x, fp0.y);
+      for (let i = 1; i < D.FLOTILLA_HEXES.length; i++) {
+        const fp = E.hexCenter(D.FLOTILLA_HEXES[i]);
+        ctx.lineTo(fp.x, fp.y);
+      }
+      ctx.strokeStyle = 'rgba(24, 58, 92, 0.58)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Ferry Crossing Arrows (crimson Soviet staff arrows 'ПЕРЕПРАВА')
+    for (const [fh, finfo] of Object.entries(D.FERRIES)) {
+      const pt = E.hexCenter(fh);
+      ctx.strokeStyle = 'rgba(168, 28, 24, 0.82)';
+      ctx.fillStyle = 'rgba(168, 28, 24, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pt.x + 28, pt.y + 16);
+      ctx.lineTo(pt.x + 8, pt.y + 4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(pt.x + 8, pt.y + 4);
+      ctx.lineTo(pt.x + 15, pt.y + 3);
+      ctx.lineTo(pt.x + 12, pt.y + 10);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 7. Authentic 1942 Bilingual Soviet Cartographic Labels
+    function drawMapLabel(hid, ru, en, offsetX = 0, offsetY = 0, style = 'city') {
+      const pt = E.hexCenter(hid);
+      const lx = pt.x + offsetX;
+      const ly = pt.y + offsetY;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const fontMain = style === 'major'
+        ? '700 13px Georgia, "Times New Roman", serif'
+        : style === 'river'
+        ? 'italic 700 18px Georgia, "Times New Roman", serif'
+        : '700 10.5px Georgia, "Times New Roman", serif';
+      ctx.font = fontMain;
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = style === 'river' ? 'rgba(137, 174, 188, 0.85)' : 'rgba(235, 226, 200, 0.88)';
+      ctx.strokeText(ru, lx, ly);
+      ctx.fillStyle = style === 'river' ? '#1c445c' : (style === 'major' ? '#5c1812' : '#2c2016');
+      ctx.fillText(ru, lx, ly);
+      if (en) {
+        ctx.font = '600 8.5px Georgia, "Times New Roman", serif';
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = 'rgba(235, 226, 200, 0.88)';
+        ctx.strokeText(en, lx, ly + 11.5);
+        ctx.fillStyle = '#4a3a28';
+        ctx.fillText(en, lx, ly + 11.5);
+      }
+      ctx.restore();
+    }
+
+    drawMapLabel('1726', 'МАМАЕВ КУРГАН (102,0)', 'Mamayev Kurgan', 0, -24, 'major');
+    drawMapLabel('2715', 'ТРАКТОРНЫЙ З-Д (СТЗ)', 'Tractor Factory', -34, -22, 'major');
+    drawMapLabel('2519', 'З-Д «БАРРИКАДЫ»', 'Barrikady Factory', -34, -20, 'city');
+    drawMapLabel('2221', '«КРАСНЫЙ ОКТЯБРЬ»', 'Krasny Oktyabr', -34, -20, 'city');
+    drawMapLabel('2026', 'З-Д «ЛАЗУРЬ»', 'Lazur Works', 0, -20, 'city');
+    drawMapLabel('1631', 'ВОКЗАЛ № 1', 'Station Nr. 1', -26, -18, 'city');
+    drawMapLabel('1136', 'ВОКЗАЛ № 2', 'Station Nr. 2', -26, -18, 'city');
+    drawMapLabel('1336', 'ЭЛЕВАТОР', 'Grain Elevators', 18, 22, 'city');
+    drawMapLabel('1535', 'НЕФТЕБАЗА', 'Oil Tanks', 24, 18, 'city');
+    drawMapLabel('1832', 'ПЕРЕПРАВА', 'South Ferry', 42, 16, 'city');
+    drawMapLabel('2227', 'ПЕРЕПРАВА', 'Central Ferry', 44, 16, 'city');
+    drawMapLabel('2719', 'ПЕРЕПРАВА', 'North Ferry', 42, 16, 'city');
+
+    // Bold tilted Volga River label along the channel
+    ctx.save();
+    const vPt = E.hexCenter('2427');
+    ctx.translate(vPt.x + 14, vPt.y);
+    ctx.rotate(-0.62);
+    ctx.font = 'italic 700 22px Georgia, "Times New Roman", serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(24, 58, 78, 0.72)';
+    ctx.fillText('р.  В О Л Г А   ·   V O L G A', 0, 0);
+    ctx.restore();
+
+    // 8. Folded Field Map Creases (2 vertical, 1 horizontal)
+    ctx.save();
+    for (const fx of [Math.round(w * 0.333), Math.round(w * 0.667)]) {
+      const g = ctx.createLinearGradient(fx - 7, 0, fx + 7, 0);
+      g.addColorStop(0, 'rgba(60, 46, 28, 0)');
+      g.addColorStop(0.48, 'rgba(60, 46, 28, 0.14)');
+      g.addColorStop(0.52, 'rgba(255, 250, 236, 0.24)');
+      g.addColorStop(1, 'rgba(60, 46, 28, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(fx - 7, 14, 14, h - 28);
+    }
+    const fy = Math.round(h * 0.5);
+    const hg = ctx.createLinearGradient(0, fy - 7, 0, fy + 7);
+    hg.addColorStop(0, 'rgba(60, 46, 28, 0)');
+    hg.addColorStop(0.48, 'rgba(60, 46, 28, 0.13)');
+    hg.addColorStop(0.52, 'rgba(255, 250, 236, 0.22)');
+    hg.addColorStop(1, 'rgba(60, 46, 28, 0)');
+    ctx.fillStyle = hg;
+    ctx.fillRect(14, fy - 7, w - 28, 14);
+    ctx.restore();
+
+    // 9. Soviet General Staff Double-Ruled Topographic Map Frame
+    ctx.save();
+    ctx.strokeStyle = '#332618';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(8, 8, w - 16, h - 16);
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(15, 15, w - 30, h - 30);
+    // Alternating black/cream minute ticks between outer and inner frame
+    const tickStep = 64;
+    ctx.fillStyle = '#332618';
+    for (let x = 15, i = 0; x < w - 15; x += tickStep, i++) {
+      if (i % 2 === 0) {
+        const bw = Math.min(tickStep, w - 15 - x);
+        ctx.fillRect(x, 9.5, bw, 4.5);
+        ctx.fillRect(x, h - 14, bw, 4.5);
+      }
+    }
+    for (let y = 15, i = 0; y < h - 15; y += tickStep, i++) {
+      if (i % 2 === 0) {
+        const bh = Math.min(tickStep, h - 15 - y);
+        ctx.fillRect(9.5, y, 4.5, bh);
+        ctx.fillRect(w - 14, y, 4.5, bh);
+      }
+    }
+    ctx.restore();
+
+    // 10. Bottom-Left Soviet General Staff Title Cartouche (zero playable hexes here!)
+    ctx.save();
+    const cx = 32, cy = h - 224, cwBox = 370, chBox = 192;
+    ctx.fillStyle = 'rgba(232, 222, 196, 0.94)';
+    ctx.fillRect(cx, cy, cwBox, chBox);
+    ctx.strokeStyle = '#332618';
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(cx, cy, cwBox, chBox);
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(cx + 5, cy + 5, cwBox - 10, chBox - 10);
+
+    // Red Star emblem
+    const sx = cx + cwBox / 2, sy = cy + 25;
+    ctx.fillStyle = '#991b1b';
+    ctx.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const r = k % 2 === 0 ? 10 : 4.2;
+      const a = (k * 36 - 90) * Math.PI / 180;
+      if (k === 0) ctx.moveTo(sx + r * Math.cos(a), sy + r * Math.sin(a));
+      else ctx.lineTo(sx + r * Math.cos(a), sy + r * Math.sin(a));
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#2d2015';
+    ctx.font = '700 11px Georgia, "Times New Roman", serif';
+    ctx.fillText('ГЕНЕРАЛЬНЫЙ ШТАБ КРАСНОЙ АРМИИ', sx, cy + 48);
+    ctx.font = '700 22px Georgia, "Times New Roman", serif';
+    ctx.fillStyle = '#5c1812';
+    ctx.fillText('СТАЛИНГРАД · 1942', sx, cy + 76);
+    ctx.font = '600 10.5px Georgia, "Times New Roman", serif';
+    ctx.fillStyle = '#3b2c1d';
+    ctx.fillText('ОПЕРАТИВНАЯ КАРТА · МАСШТАБ 1 : 25 000', sx, cy + 96);
+
+    // Scale Bar
+    const sbX = cx + 65, sbY = cy + 112, sbW = 240;
+    ctx.strokeStyle = '#332618';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sbX, sbY, sbW, 6);
+    for (let i = 0; i < 6; i++) {
+      if (i % 2 === 0) {
+        ctx.fillStyle = '#332618';
+        ctx.fillRect(sbX + i * (sbW / 6), sbY, sbW / 6, 6);
+      }
+    }
+    ctx.font = '600 8.5px Georgia, serif';
+    ctx.fillStyle = '#3b2c1d';
+    ctx.fillText('0           500         1000         1500 м', sx, cy + 129);
+
+    // Compact Terrain Legend inside cartouche
+    const leg = [
+      ['#e7dec5', 'Steppe'], ['#d7c7aa', 'Light'], ['#b5a38b', 'Heavy'],
+      ['#93816e', 'Fort'], ['#b8c59e', 'Woods'], ['#89aebc', 'Volga'],
+    ];
+    ctx.textAlign = 'left';
+    ctx.font = '600 9px Georgia, serif';
+    leg.forEach(([col, name], idx) => {
+      const lx = cx + 22 + (idx % 3) * 114;
+      const ly = cy + 146 + Math.floor(idx / 3) * 18;
+      ctx.fillStyle = col;
+      ctx.fillRect(lx, ly, 16, 10);
+      ctx.strokeStyle = '#332618';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(lx, ly, 16, 10);
+      ctx.fillStyle = '#2d2015';
+      ctx.fillText(name, lx + 21, ly + 8.5);
+    });
+
+    // Tilted Crimson "СЕКРЕТНО" (SECRET) rubber stamp
+    ctx.translate(cx + cwBox - 56, cy + 32);
+    ctx.rotate(-0.18);
+    ctx.strokeStyle = 'rgba(153, 27, 27, 0.72)';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(-42, -11, 84, 22);
+    ctx.fillStyle = 'rgba(153, 27, 27, 0.76)';
+    ctx.font = '800 10.5px Georgia, serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('СЕКРЕТНО', 0, 0.5);
+    ctx.restore();
+
+    sovietMapCanvas = c;
+    return sovietMapCanvas;
+  }
+
   function render(canvas, state, uiState) {
     const ctx = canvas.getContext('2d');
     const dpr = window.devicePixelRatio || 1;
@@ -3500,7 +4031,8 @@ window.BFS_RENDERER = (() => {
     ctx.fillStyle = '#1c1f1a';
     ctx.fillRect(0, 0, cw, ch);
 
-    if (!mapReady) {
+    const useSovietMap = uiState.mapStyle !== 'spi';
+    if (!useSovietMap && !mapReady) {
       ctx.fillStyle = '#d6d3c4';
       ctx.font = '600 16px sans-serif';
       ctx.textAlign = 'center';
@@ -3513,8 +4045,12 @@ window.BFS_RENDERER = (() => {
     ctx.translate(panX, panY);
     ctx.scale(zoom, zoom);
 
-    // 1. Draw official SPI Map scan!
-    ctx.drawImage(mapImg, 0, 0, window.BFS_CAL.w, window.BFS_CAL.h);
+    // 1. Draw Map Layer (1942 RKKA Soviet Topographic Map OR 1980 SPI Scan)
+    if (useSovietMap) {
+      ctx.drawImage(getSovietMapCanvas(), 0, 0, window.BFS_CAL.w, window.BFS_CAL.h);
+    } else {
+      ctx.drawImage(mapImg, 0, 0, window.BFS_CAL.w, window.BFS_CAL.h);
+    }
 
     const { dx, dy } = window.BFS_CAL;
 
@@ -4547,6 +5083,7 @@ window.BFS_UI = (() => {
     cam: { panX: 0, panY: 0, zoom: 0.72 },
     dragging: false, dragStart: null, didDrag: false,
     showOverlay: true,
+    mapStyle: 'soviet', // 'soviet' (1942 RKKA) or 'spi' (1980 SPI scan)
     hoveredHex: null,
     selectedHex: null,
     selectedUnitIds: [],
@@ -5622,6 +6159,12 @@ window.BFS_UI = (() => {
     ui.showOverlay = !ui.showOverlay;
     draw();
   }
+  function toggleMapStyle() {
+    ui.mapStyle = ui.mapStyle === 'spi' ? 'soviet' : 'spi';
+    const btn = el('btnMapStyle');
+    if (btn) btn.textContent = ui.mapStyle === 'spi' ? 'Map: 1980 SPI' : 'Map: 1942 РККА';
+    draw();
+  }
   function zoomBy(factor) {
     const cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2;
     const oldZ = ui.cam.zoom;
@@ -6243,7 +6786,7 @@ window.BFS_UI = (() => {
   }
 
   return {
-    init, fitMap, centerOnHex, zoomBy, toggleOverlay,
+    init, fitMap, centerOnHex, zoomBy, toggleOverlay, toggleMapStyle,
     setAirType, adjAir, adjDiveSup, triggerKontr, passBombard, clearArty, deploySelectedArty,
     confirmAirTarget, removeSovietAirQueue, resolveSovietAirQueue,
     toggleAttackUnit, toggleAttackArty, adjStagedDive, setDefFireTarget, beginMoveInSupport, resumeStagedAttack, cancelStagedAttack, executeStagedAttack,
